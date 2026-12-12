@@ -92,41 +92,36 @@ func (s *Service) Observe(serial string, e activity.Entry) {
 // Run combines each printer's events in a two-second window and delivers them with one worker.
 func (s *Service) Run(ctx context.Context) error {
 	// A bounded handoff keeps snapshot and Pushover waits off the activity path.
-	ready := make(chan []event, cap(s.events))
+	type message struct {
+		// serial selects the title and camera.
+		serial string
+		// body freezes eligibility and the printer view at the batch deadline.
+		body string
+	}
+	// Limit pending deliveries even while a sender is blocked.
+	ready := make(chan message, cap(s.events))
 	// Join the worker on cancellation, including any in-flight delivery.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		// Each nonempty batch belongs to a single printer.
 		for batch := range ready {
-			s.deliverBatch(ctx, batch[0].serial, batch)
+			s.deliverBatch(ctx, batch.serial, batch.body)
 		}
 	}()
 
 	// The first event in each pending batch sets its fixed deadline.
 	pending := make(map[string][]event)
-	// Hand off ownership of the expired batch without blocking observation.
-	flush := func(serial string) {
-		select {
-		case ready <- pending[serial]:
-		default:
-			s.logger.Warn("notification dropped; no retry", "serial", serial, "error", errors.New("delivery queue full"))
-		}
-		delete(pending, serial)
-	}
-	// Split expired windows even when several entries have queued before a wakeup.
+	// Keep the earliest timestamp first even when callbacks run out of order.
 	add := func(ev event) {
-		// Activity callbacks can arrive out of order because they run unlocked.
+		// Most events append without moving any earlier events.
 		batch := pending[ev.serial]
-		if len(batch) > 0 && ev.at.Sub(batch[0].at).Abs() >= batchWindow {
-			flush(ev.serial)
-			batch = nil
+		// Preserve arrival order for identical timestamps.
+		i := len(batch)
+		for i > 0 && ev.at.Before(batch[i-1].at) {
+			i--
 		}
-		if !slices.ContainsFunc(batch, func(other event) bool {
-			return other.summary == ev.summary && other.pause == ev.pause
-		}) {
-			pending[ev.serial] = append(batch, ev)
-		}
+		pending[ev.serial] = slices.Insert(batch, i, ev)
 	}
 
 	// Reuse one timer across all printers.
@@ -154,12 +149,36 @@ func (s *Service) Run(ctx context.Context) error {
 		var next time.Time
 		// Each printer's window expires independently.
 		for serial, batch := range pending {
-			// The window does not slide when more events arrive.
-			deadline := batch[0].at.Add(batchWindow)
-			if !deadline.After(now) {
-				flush(serial)
-			} else if next.IsZero() || deadline.Before(next) {
-				next = deadline
+			// Drain all expired windows before scheduling the next one.
+			for len(batch) > 0 {
+				// A window is half open: an event at the deadline starts the next.
+				deadline := batch[0].at.Add(batchWindow)
+				if deadline.After(now) {
+					if next.IsZero() || deadline.Before(next) {
+						next = deadline
+					}
+					break
+				}
+				// End this window before any later events already queued.
+				end := 1
+				for end < len(batch) && batch[end].at.Before(deadline) {
+					end++
+				}
+				// Resolve the job and active problems before any network wait.
+				body := s.batchBody(serial, batch[:end])
+				if body != "" {
+					select {
+					case ready <- message{serial, body}:
+					default:
+						s.logger.Warn("notification dropped; no retry", "serial", serial, "error", errors.New("delivery queue full"))
+					}
+				}
+				batch = batch[end:]
+			}
+			if len(batch) == 0 {
+				delete(pending, serial)
+			} else {
+				pending[serial] = batch
 			}
 		}
 		wake = nil
@@ -170,11 +189,9 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 }
 
-// deliverBatch sends at most one message per printer, sorted for deterministic output.
-func (s *Service) deliverBatch(ctx context.Context, serial string, evs []event) {
-	if ctx.Err() != nil {
-		return
-	}
+// batchBody formats one expired window from the state at that point.
+func (s *Service) batchBody(serial string, evs []event) string {
+	// Use one view for both the job name and all problems.
 	view, ok := s.state.View(serial)
 	// problems and filename come from one view; an unknown printer has neither.
 	var problems []printer.Problem
@@ -187,7 +204,7 @@ func (s *Service) deliverBatch(ctx context.Context, serial string, evs []event) 
 	}
 	lines := problemLines(problems)
 
-	// Distinct summaries in arrival order; an unqualified pause contributes only when the final state carries a problem.
+	// Distinct summaries in activity order; an unqualified pause contributes only when the final state carries a problem.
 	summaries := make([]string, 0, len(evs))
 	for _, ev := range evs {
 		if ev.pause && len(lines) == 0 {
@@ -198,13 +215,10 @@ func (s *Service) deliverBatch(ctx context.Context, serial string, evs []event) 
 		}
 	}
 	if len(summaries) == 0 {
-		return // A batch holding only an unqualified pause is silent.
+		return "" // A batch holding only an unqualified pause is silent.
 	}
 
-	title := s.names[serial]
-	if title == "" {
-		title = serial
-	}
+	// Assemble only the eligible summaries.
 	var b strings.Builder
 	for _, summary := range summaries {
 		b.WriteString(summary)
@@ -218,6 +232,20 @@ func (s *Service) deliverBatch(ctx context.Context, serial string, evs []event) 
 		b.WriteString("\n")
 	}
 
+	return b.String()
+}
+
+// deliverBatch attaches a snapshot and sends one already-qualified message.
+func (s *Service) deliverBatch(ctx context.Context, serial, body string) {
+	if ctx.Err() != nil || body == "" {
+		return
+	}
+	// Fall back to the serial for unnamed printers.
+	title := s.names[serial]
+	if title == "" {
+		title = serial
+	}
+	// Attach a camera image only when one is available.
 	var jpeg []byte
 	if s.snapshot != nil {
 		snapCtx, cancelSnap := context.WithTimeout(ctx, 10*time.Second)
@@ -228,7 +256,7 @@ func (s *Service) deliverBatch(ctx context.Context, serial string, evs []event) 
 		}
 	}
 	sendCtx, cancelSend := context.WithTimeout(ctx, 20*time.Second)
-	err := s.send(sendCtx, s.cfg, title, b.String(), jpeg)
+	err := s.send(sendCtx, s.cfg, title, body, jpeg)
 	cancelSend()
 	if err != nil {
 		s.logger.Warn("notification delivery failed; no retry", "serial", serial, "error", err)

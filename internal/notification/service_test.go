@@ -1,5 +1,6 @@
 // These tests protect notification eligibility, batching and delivery. A blocked
-// sender used to merge unrelated windows; direct delivery tests skip the queue.
+// sender or reordered callbacks can merge windows or use the next job's
+// problems to qualify a pause. Direct delivery tests skip the queue.
 package notification
 
 import (
@@ -126,7 +127,7 @@ func notificationBodies(t *testing.T, s *Service, serial string, batches [][]eve
 		return nil
 	}
 	for _, batch := range batches {
-		s.deliverBatch(context.Background(), serial, batch)
+		s.deliverBatch(context.Background(), serial, s.batchBody(serial, batch))
 	}
 	return bodies
 }
@@ -178,13 +179,13 @@ func TestDelivery(t *testing.T) {
 		return &camera.Frame{JPEG: []byte("jpeg-bytes")}, camera.StatusOK
 	}
 	s.Observe(serial, activity.Entry{Kind: "print_failed"})
-	s.deliverBatch(context.Background(), serial, []event{<-s.events})
+	s.deliverBatch(context.Background(), serial, s.batchBody(serial, []event{<-s.events}))
 	if calls.Load() != 1 {
 		t.Fatalf("requests = %d", calls.Load())
 	}
 	state.Apply(serial, []byte(`{"print":{"print_error":0,"hms":[]}}`))
 	s.Observe(serial, activity.Entry{Kind: "print_paused"})
-	s.deliverBatch(context.Background(), serial, []event{<-s.events})
+	s.deliverBatch(context.Background(), serial, s.batchBody(serial, []event{<-s.events}))
 	if calls.Load() != 1 {
 		t.Fatalf("unqualified pause sent a request")
 	}
@@ -286,6 +287,68 @@ func TestDeliverBatchViewProblems(t *testing.T) {
 		}
 		if len(problemLines(nil)) != 0 {
 			t.Fatalf("nil problems = %q", problemLines(nil))
+		}
+	})
+}
+
+func TestReorderedActivity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := New(Settings{}, nil, printer.NewStore(nil), nil, slog.New(slog.DiscardHandler))
+		var messages []string
+		s.send = func(_ context.Context, _ Settings, _, body string, _ []byte) error {
+			messages = append(messages, strings.TrimSpace(body))
+			return nil
+		}
+		// A delayed callback precedes the first delivery by 1.5 seconds.
+		now := time.Now()
+		s.Observe("S", activity.Entry{Kind: "ai_warning", Time: now, Message: "B"})
+		s.Observe("S", activity.Entry{Kind: "ai_warning", Time: now.Add(-1500 * time.Millisecond), Message: "A"})
+		go s.Run(ctx)
+		<-time.After(1500 * time.Millisecond)
+		synctest.Wait()
+		if len(messages) != 1 || messages[0] != "A\nB" {
+			t.Errorf("first window = %q", messages)
+		}
+		s.Observe("S", activity.Entry{Kind: "ai_warning", Time: time.Now(), Message: "C"})
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+		if len(messages) != 2 || messages[1] != "C" {
+			t.Errorf("windows = %q", messages)
+		}
+	})
+}
+
+func TestPauseEligibilityAtExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		state := printer.NewStore([]config.Printer{{Serial: "S"}})
+		s := New(Settings{}, nil, state, nil, slog.New(slog.DiscardHandler))
+		started, release := make(chan struct{}), make(chan struct{})
+		var messages []string
+		s.send = func(_ context.Context, _ Settings, title, body string, _ []byte) error {
+			if title == "busy" {
+				close(started)
+				<-release
+			} else {
+				messages = append(messages, body)
+			}
+			return nil
+		}
+		go s.Run(ctx)
+		s.Observe("busy", activity.Entry{Kind: "print_finished", Time: time.Now()})
+		<-started
+		state.Apply("S", []byte(`{"print":{"subtask_name":"old.3mf","print_error":117473284}}`))
+		s.Observe("S", activity.Entry{Kind: "print_paused", Time: time.Now()})
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+		state.Apply("S", []byte(`{"print":{"subtask_name":"new.3mf","print_error":0}}`))
+		close(release)
+		synctest.Wait()
+		if len(messages) != 1 || !strings.Contains(messages[0], "old.3mf") || !strings.Contains(messages[0], "0700-8004") {
+			t.Fatalf("paused job notification = %q", messages)
 		}
 	})
 }
