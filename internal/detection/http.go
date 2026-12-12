@@ -3,6 +3,7 @@ package detection
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 )
 
@@ -20,7 +21,8 @@ func (e *Engine) handlePut(w http.ResponseWriter, req *http.Request) {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, detectionPutMaxBody))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || in.Enabled == nil {
+	// Require EOF through the bounded reader, including any trailing whitespace.
+	if err := dec.Decode(&in); err != nil || in.Enabled == nil || dec.Decode(new(json.RawMessage)) != io.EOF {
 		writeJSONError(w, http.StatusBadRequest, "body must be a JSON object with an enabled boolean")
 		return
 	}

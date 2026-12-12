@@ -45,7 +45,7 @@ type worker struct {
 	pauseLayer *int
 	// lightDone permits one auto-light attempt per enabled print.
 	lightDone bool
-	// cancel interrupts a toggle-disabled camera or API wait.
+	// cancel interrupts camera and API waits when eligibility changes.
 	cancel context.CancelFunc
 	// st contains the last inspection status.
 	st Status
@@ -69,15 +69,21 @@ const recoverAfter = 3
 
 // apply processes a report under mu without sending a command.
 func (w *worker) apply(ev printer.Event) {
-	if reason := sessionResetReason(ev); reason != "" {
+	// state and reset identify invalidations even if the next report resumes printing.
+	state, _ := ev.Cur.GcodeState()
+	// reset also covers initial attachment to an active print.
+	reset := sessionResetReason(ev)
+	if reset != "" || !ev.Online || state != "RUNNING" {
+		w.interrupt()
+	}
+	if reset != "" {
 		w.counter++
 		w.disabled, w.latched, w.lightDone = false, false, false
 		w.pauseLayer = nil
 		w.st = Status{State: StateMonitoring, PauseState: PauseNone, Enabled: !w.held}
 		w.due, w.resultAt = time.Time{}, time.Time{}
 		w.troubleSince, w.failures, w.successes, w.lastCause = time.Time{}, 0, 0, ""
-		state, _ := ev.Cur.GcodeState()
-		w.e.log.Debug("detection session reset", "serial", w.serial, "reason", reason, "counter", w.counter, "gcode_state", state)
+		w.e.log.Debug("detection session reset", "serial", w.serial, "reason", reset, "counter", w.counter, "gcode_state", state)
 	}
 	w.doc, w.online = ev.Cur, ev.Online
 	if !active(w.doc) {
@@ -86,7 +92,6 @@ func (w *worker) apply(ev printer.Event) {
 	if w.st.PauseState != PausePending {
 		return
 	}
-	state, _ := w.doc.GcodeState()
 	kind := ""
 	switch {
 	case state == "PAUSE" || state == "PAUSED" || !active(w.doc):
@@ -122,6 +127,25 @@ func sessionResetReason(ev printer.Event) string {
 	default:
 		return ""
 	}
+}
+
+// interrupt invalidates the current inspection under mu, even across a quick resume.
+func (w *worker) interrupt() {
+	if w.cancel != nil {
+		w.cancel()
+		w.cancel = nil
+	}
+	w.st.Processing = false
+}
+
+// allowed checks the inspection lifetime and current eligibility under mu.
+func (w *worker) allowed(ctx context.Context, counter uint64) bool {
+	// state must be running, not just part of an active session.
+	state, _ := w.doc.GcodeState()
+	// Suspension takes effect before the engine interrupts each worker.
+	suspended, _ := w.e.AccountSuspended()
+	return ctx.Err() == nil && counter != 0 && counter == w.counter && w.online && state == "RUNNING" &&
+		w.e.blocked == "" && w.eligible && !suspended && !w.disabled && !w.held && w.st.Reason != ReasonRequestInvalid
 }
 
 // nudge wakes a worker without waiting for its network work.
@@ -201,13 +225,11 @@ func (w *worker) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		suspended, _ := w.e.AccountSuspended()
 		w.mu.Lock()
-		state, _ := w.doc.GcodeState()
-		allowed := w.e.blocked == "" && w.eligible && !suspended && !w.disabled && !w.held && w.online && state == "RUNNING" && w.counter != 0 && w.st.Reason != ReasonRequestInvalid
-		counter, doc, due := w.counter, w.doc, w.due
-		w.mu.Unlock()
-		if !allowed {
+		// counter binds all work in this iteration to the same print.
+		counter := w.counter
+		if !w.allowed(ctx, counter) {
+			w.mu.Unlock()
 			if held {
 				w.e.frames.Release(w.serial)
 				held = false
@@ -219,7 +241,8 @@ func (w *worker) run(ctx context.Context) {
 				continue
 			}
 		}
-		if left := time.Until(due); left > 0 {
+		if left := time.Until(w.due); left > 0 {
+			w.mu.Unlock()
 			timer := time.NewTimer(left)
 			select {
 			case <-ctx.Done():
@@ -231,41 +254,56 @@ func (w *worker) run(ctx context.Context) {
 			}
 			continue
 		}
+		// Register before unlocking so the next report can cancel this inspection.
+		workCtx, cancel := context.WithCancel(ctx)
+		w.cancel = cancel
+		w.mu.Unlock()
 		if contextCounter != counter {
 			gadget = Session{}
 			contextCounter = counter
 			lastSeq = 0
 		}
-		workCtx, cancel := context.WithCancel(ctx)
-		w.mu.Lock()
-		w.cancel = cancel
-		w.mu.Unlock()
 		if !held {
 			held = w.e.frames.Acquire(w.serial)
 		}
 		if !held {
+			w.fail(workCtx, counter, ReasonCameraLost, "the camera stream is not available", nil, 0)
 			cancel()
-			w.fail(counter, ReasonCameraLost, "the camera stream is not available", nil, 0)
 			continue
 		}
-		w.autoLight(counter)
+		w.autoLight(workCtx, counter)
+		if workCtx.Err() != nil {
+			cancel()
+			continue
+		}
 		if gadget.ContextID == "" {
 			session, err := w.e.client.CreateContext(workCtx)
 			if err != nil {
+				w.fail(workCtx, counter, ReasonAPIRetrying, "could not start a Gadget session: "+describe(err), err, 0)
 				cancel()
-				w.fail(counter, ReasonAPIRetrying, "could not start a Gadget session: "+describe(err), err, 0)
+				continue
+			}
+			if workCtx.Err() != nil {
+				cancel()
 				continue
 			}
 			gadget = session
 		}
 		frame, ok := w.e.frames.WaitFrame(w.serial, workCtx, lastSeq, 15*time.Second)
 		if !ok {
+			w.fail(workCtx, counter, ReasonCameraLost, "no new camera frame arrived within 15 s", nil, 0)
 			cancel()
-			w.fail(counter, ReasonCameraLost, "no new camera frame arrived within 15 s", nil, 0)
 			continue
 		}
 		lastSeq = frame.Seq
 		w.mu.Lock()
+		if !w.allowed(workCtx, counter) {
+			w.mu.Unlock()
+			cancel()
+			continue
+		}
+		// doc describes the layer at upload rather than before the camera wait.
+		doc := w.doc
 		w.st.Processing = true
 		fallback := w.st.UsingFallback
 		w.mu.Unlock()
@@ -275,26 +313,26 @@ func (w *worker) run(ctx context.Context) {
 		}
 		started := time.Now()
 		res, err := w.e.client.Process(workCtx, url, frame.JPEG)
-		cancel()
 		w.e.log.Debug("detection inspection completed", "serial", w.serial, "counter", counter, "frame_seq", frame.Seq, "duration_ms", time.Since(started).Milliseconds(), "failed", err != nil)
 		if err != nil {
-			w.fail(counter, ReasonAPIRetrying, describe(err), err, res.Intervals.Recommended)
-			continue
+			w.fail(workCtx, counter, ReasonAPIRetrying, describe(err), err, res.Intervals.Recommended)
+		} else {
+			w.accept(workCtx, counter, doc, res)
 		}
-		w.accept(counter, doc, res)
+		cancel()
 	}
 }
 
 // fail records one failed check, keeps the print running, and schedules a
 // retry. Repeated failures extend one interruption instead of starting new
 // ones; cause is the plain-language explanation shown to users.
-func (w *worker) fail(counter uint64, reason, cause string, err error, recommended int) {
+func (w *worker) fail(ctx context.Context, counter uint64, reason, cause string, err error, recommended int) {
 	w.mu.Lock()
-	if counter != w.counter || w.disabled || w.held {
+	w.st.Processing = false
+	if !w.allowed(ctx, counter) {
 		w.mu.Unlock()
 		return
 	}
-	w.st.Processing = false
 	var apiErr *APIError
 	switched := false
 	if errors.As(err, &apiErr) {
@@ -387,11 +425,11 @@ func seconds(d time.Duration) string {
 }
 
 // accept discards another print's result and pauses at most once per print.
-func (w *worker) accept(counter uint64, doc printer.Doc, res Result) {
+func (w *worker) accept(ctx context.Context, counter uint64, doc printer.Doc, res Result) {
 	w.commandMu.Lock()
 	defer w.commandMu.Unlock()
 	w.mu.Lock()
-	if counter != w.counter || w.disabled || w.held || !active(w.doc) {
+	if !w.allowed(ctx, counter) {
 		w.st.Processing = false
 		cause := "inactive"
 		switch {
@@ -430,8 +468,8 @@ func (w *worker) accept(counter uint64, doc printer.Doc, res Result) {
 	}
 	w.resultAt = time.Now()
 	w.due = w.resultAt.Add(time.Duration(res.Intervals.Recommended) * time.Second)
-	state, _ := w.doc.GcodeState()
-	pause := res.PauseSuggested && !w.latched && state == "RUNNING" && w.online
+	// pause reserves the only attempt for this eligible print.
+	pause := res.PauseSuggested && !w.latched
 	if pause {
 		w.latched = true
 		if layer, ok := w.doc.Layer(); ok {
@@ -441,6 +479,11 @@ func (w *worker) accept(counter uint64, doc printer.Doc, res Result) {
 	}
 	attrs = append(attrs, "pause_sent", pause)
 	w.mu.Unlock()
+	// Dispatch before logging or notifying observers can delay this command into another job.
+	var err error
+	if pause {
+		err = w.e.control.Pause(w.serial)
+	}
 	w.e.log.Debug("detection result accepted", attrs...)
 	if recovered {
 		w.e.log.Info("AI inspection recovered", "serial", w.serial, "counter", counter, "failure_count", failures, "interruption_s", int(lasted.Seconds()), "last_cause", lastCause)
@@ -451,7 +494,7 @@ func (w *worker) accept(counter uint64, doc printer.Doc, res Result) {
 	}
 	if pause {
 		w.e.activity.Record(w.serial, "ai_pause_sent", activity.Warning, "AI inspection requested a printer pause")
-		if err := w.e.control.Pause(w.serial); err != nil {
+		if err != nil {
 			w.mu.Lock()
 			if counter == w.counter && w.st.PauseState == PausePending {
 				w.st.PauseState, w.st.Reason, w.st.Message = PauseUnconfirmed, ReasonPauseFailed, "pause command could not be sent: "+err.Error()+" · not retried; check the printer and pause it manually"
@@ -466,12 +509,12 @@ func (w *worker) accept(counter uint64, doc printer.Doc, res Result) {
 }
 
 // autoLight enables the chamber light before capturing the inspection frame.
-func (w *worker) autoLight(counter uint64) {
+func (w *worker) autoLight(ctx context.Context, counter uint64) {
 	w.commandMu.Lock()
 	defer w.commandMu.Unlock()
 	w.mu.Lock()
-	state, _ := w.doc.GcodeState()
-	send := counter == w.counter && !w.disabled && !w.held && !w.lightDone && w.online && state == "RUNNING"
+	// send excludes stale work even if printing has since resumed.
+	send := !w.lightDone && w.allowed(ctx, counter)
 	if send {
 		w.lightDone = true
 		mode, _ := w.doc.ChamberLight()

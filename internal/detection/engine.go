@@ -223,15 +223,21 @@ func (e *Engine) suspend(message string, err error) {
 	}
 	e.suspended, e.suspendMsg = true, message
 	e.mu.Unlock()
+	// Cancel all inspections before logging or notifying any printer.
+	for _, w := range e.workers {
+		w.mu.Lock()
+		w.interrupt()
+		w.mu.Unlock()
+		w.nudge()
+	}
 	attrs := []any{"cause", message, "error", err.Error(), "next_action", "fix the Gadget API key or account, then restart the proxy"}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr.Body != "" {
 		attrs = append(attrs, "response_body", apiErr.Body)
 	}
 	e.log.Error("AI inspection suspended until proxy restart", attrs...)
-	for serial, w := range e.workers {
+	for serial := range e.workers {
 		e.activity.Record(serial, "ai_suspended", activity.Error, "AI inspection suspended until proxy restart: "+message+". Fix the Gadget API key or account on the /config page, then restart")
-		w.nudge()
 	}
 }
 
@@ -291,9 +297,7 @@ func (e *Engine) SetDetectionEnabled(serial string, enabled bool, sessionID stri
 		} else {
 			w.disabled = true
 		}
-		if w.cancel != nil {
-			w.cancel()
-		}
+		w.interrupt()
 	}
 	w.mu.Unlock()
 	w.commandMu.Unlock()
