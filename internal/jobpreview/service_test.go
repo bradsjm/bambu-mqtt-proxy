@@ -132,44 +132,48 @@ func TestPreviewBootSlicing(t *testing.T) {
 
 // TestPreviewReprint lets the cancelled transfer finish while its replacement waits.
 func TestPreviewReprint(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		state := &testState{}
-		svc := New([]config.Printer{{Serial: "S1"}}, state, nil)
-		old, current := make(chan struct{}), make(chan struct{})
-		calls := 0
-		svc.fetch = func(ctx context.Context, _ config.Printer, _ jobKey) (Result, error) {
-			calls++
-			if calls == 1 {
-				<-old
-				return Result{PNG: []byte("old")}, nil
-			}
-			select {
-			case <-current:
-				return Result{PNG: []byte("new")}, nil
-			case <-ctx.Done():
-				return Result{}, ctx.Err()
-			}
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go svc.Run(ctx)
-		state.report(jobDoc("A"), "state_initial")
-		synctest.Wait()
-		state.report(printer.Doc{"print": map[string]any{"gcode_state": "IDLE", "subtask_name": "B"}})
-		synctest.Wait()
-		state.report(jobDoc("A"))
-		synctest.Wait()
-		close(old)
-		synctest.Wait()
-		if got, _ := svc.Lookup("S1", true); calls != 2 || got.Preview.Status != "pending" {
-			t.Fatalf("fetches = %d, preview after late result = %+v", calls, got)
-		}
-		close(current)
-		synctest.Wait()
-		if got, _ := svc.Lookup("S1", true); !got.Preview.Current || string(got.PNG) != "new" {
-			t.Fatalf("replacement preview = %+v", got)
-		}
-	})
+	for _, idleName := range []string{"A", "B"} {
+		t.Run("idle_"+idleName, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				state := &testState{}
+				svc := New([]config.Printer{{Serial: "S1"}}, state, nil)
+				old, current := make(chan struct{}), make(chan struct{})
+				calls := 0
+				svc.fetch = func(ctx context.Context, _ config.Printer, _ jobKey) (Result, error) {
+					calls++
+					if calls == 1 {
+						<-old
+						return Result{PNG: []byte("old")}, nil
+					}
+					select {
+					case <-current:
+						return Result{PNG: []byte("new")}, nil
+					case <-ctx.Done():
+						return Result{}, ctx.Err()
+					}
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go svc.Run(ctx)
+				state.report(jobDoc("A"), "state_initial")
+				synctest.Wait()
+				state.report(printer.Doc{"print": map[string]any{"gcode_state": "IDLE", "subtask_name": idleName, "plate_idx": float64(1)}})
+				synctest.Wait()
+				state.report(jobDoc("A"))
+				synctest.Wait()
+				close(old)
+				synctest.Wait()
+				if got, _ := svc.Lookup("S1", true); calls != 2 || got.Preview.Status != "pending" {
+					t.Fatalf("fetches = %d, preview after late result = %+v", calls, got)
+				}
+				close(current)
+				synctest.Wait()
+				if got, _ := svc.Lookup("S1", true); !got.Preview.Current || string(got.PNG) != "new" {
+					t.Fatalf("replacement preview = %+v", got)
+				}
+			})
+		})
+	}
 }
 
 // TestKeyChangeAndMCP checks boot-mid-print fetching, past entries, and the real MCP boundary.

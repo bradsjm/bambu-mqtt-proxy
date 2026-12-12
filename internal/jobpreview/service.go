@@ -262,8 +262,8 @@ func (s *Service) Run(ctx context.Context) error {
 			s.mu.Lock()
 			// A cancelled worker can still be returning from FTPS.
 			old := s.pending[e.Serial]
-			// Compare archive selectors, not the printer's mutable display name.
-			superseded := old != nil && old.key.archive() != k.archive()
+			// A reprint can replace a file without changing its name or plate.
+			superseded := old != nil && (e.NewJob || old.key.archive() != k.archive())
 			if superseded {
 				delete(s.pending, e.Serial)
 			}
