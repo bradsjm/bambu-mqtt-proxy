@@ -49,6 +49,7 @@ a { color: inherit; }
 .bar nav a:hover { color: var(--text); background: var(--panel); }
 
 main { max-width: 1120px; margin: 0 auto; padding: clamp(1.5rem, 4vw, 2.75rem) clamp(1rem, 3vw, 2rem) 8rem; }
+main[aria-busy="true"] section { display: none; }
 .intro { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .75rem 2rem;
          margin-bottom: 1.75rem; }
 h1 { margin: 0; font-size: clamp(1.6rem, 3vw, 2rem); font-weight: 650; letter-spacing: -.015em; }
@@ -226,7 +227,7 @@ main input:user-invalid { border-color: var(--error); }
            border: 1px solid var(--line); box-shadow: 0 20px 40px -16px #000;
            transform: translate(-50%, 0); transition: transform .35s var(--ease), opacity .35s; }
 .savebar[data-state="idle"] { transform: translate(-50%, 160%); opacity: 0; pointer-events: none; }
-.savebar .msg { flex: 1; display: flex; align-items: center; gap: .6rem; min-width: 0; }
+.savebar .msg { overflow-wrap: anywhere; flex: 1; display: flex; align-items: center; gap: .6rem; min-width: 0; }
 #save-elapsed { margin-left: .35rem; font-variant-numeric: tabular-nums; }
 .savebar .msg::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; flex: none; background: var(--pending); }
 .savebar[data-state="busy"] .msg::before { background: var(--focus); animation: pulse 1.2s infinite; }
@@ -267,7 +268,11 @@ details .field + .check, details .check + .check { margin-top: .75rem; }
   .platecheck-results { grid-template-columns: 1fr; }
   .control > .test-status { text-align: left; }
   .pair { grid-template-columns: 1fr; }
+  .savebar { flex-wrap: wrap; gap: .4rem; }
+  .savebar .msg { flex-basis: 14rem; }
   .savebar .msg span { font-size: .85rem; }
+  .savebar .actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+  .dlg-foot { flex-wrap: wrap; }
   .bar nav a span { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -287,14 +292,14 @@ details .field + .check, details .check + .check { margin-top: .75rem; }
 
 <header class="bar">
   <div class="brand"><svg class="ic" aria-hidden="true"><use href="#i-bars"/></svg>bambu-mqtt-proxy <span>/ config</span></div>
-  <nav><a href="/camwall"><svg class="ic" aria-hidden="true"><use href="#i-wall"/></svg><span>Camera wall</span></a></nav>
+  <nav hidden><a href="/camwall" aria-label="Camera wall"><svg class="ic" aria-hidden="true"><use href="#i-wall"/></svg><span>Camera wall</span></a></nav>
 </header>
 
 <main id="main" aria-busy="true">
   <div class="intro">
     <div>
       <h1>Configuration</h1>
-      <p class="file" id="file">Loading…</p>
+      <p class="file" id="file" role="status">Loading…</p>
     </div>
   </div>
   <div id="notices"></div>
@@ -536,7 +541,7 @@ details .field + .check, details .check + .check { margin-top: .75rem; }
   </section>
 </main>
 
-<div class="savebar" id="savebar" data-state="idle" role="status" aria-live="polite">
+<div class="savebar" id="savebar" data-state="idle" inert role="status" aria-live="polite">
   <div class="msg"><span id="save-msg"></span><span id="save-elapsed" aria-hidden="true"></span></div>
   <div class="actions">
     <button class="btn" type="button" id="reload" hidden>Reload page</button>
@@ -568,7 +573,7 @@ details .field + .check, details .check + .check { margin-top: .75rem; }
       <div class="field">
         <label for="p-model">Model</label>
         <input id="p-model" type="text" list="models" autocomplete="off" spellcheck="false">
-        <datalist id="models"><option value="P1P"><option value="P1S"><option value="A1"><option value="A1MINI"><option value="X1C"><option value="X1E"><option value="P2S"><option value="H2D"><option value="H2S"></datalist>
+        <datalist id="models"><option value="P1P"><option value="P1S"><option value="A1"><option value="A1MINI"><option value="X1C"><option value="X1E"><option value="X1"><option value="P2S"><option value="H2D"><option value="H2S"></datalist>
       </div>
     </div>
     <div class="field">
@@ -635,11 +640,18 @@ function barcode(text) {
 }
 
 /* ---- Model and camera detection, mirroring internal/config. ---- */
-const PREFIX = [["01P", "P1P"], ["01S", "P1S"], ["030", "A1MINI"], ["039", "A1"]];
+// These serial prefixes match the web camera models in config.DisplayModel.
 const MODEL_PREFIX = {P1P:"01P", P1S:"01S", A1MINI:"030", A1:"039", X1C:"00M", X1:"00W", X1E:"03W", P2S:"22E", H2S:"093", H2D:"094"};
-const modelFor = p => (p.model || "").trim() || (PREFIX.find(([pre]) => p.serial.toUpperCase().startsWith(pre)) || [])[1] || "";
+// Prefer the configured model over serial-based detection.
+const modelFor = p => p.model.trim() || Object.keys(MODEL_PREFIX).find(m => p.serial.trim().toUpperCase().startsWith(MODEL_PREFIX[m])) || "";
 const norm = m => m.toUpperCase().replace(/\s+/g, "");
-const hasCamera = p => ["P1P", "P1S", "A1", "A1MINI"].includes(norm(modelFor(p)));
+// The web wall uses FFmpeg for cameras outside the chamber protocol.
+function cameraSupport(model) {
+  // Accept alternate spacing, such as A1 mini.
+  const key = norm(model);
+  if (["P1P", "P1S", "A1", "A1MINI"].includes(key)) return "Supported";
+  return Object.hasOwn(MODEL_PREFIX, key) ? "Web only · requires FFmpeg" : "Not supported";
+}
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 
@@ -660,12 +672,11 @@ function renderNotices() {
 }
 
 function renderPlates() {
-  const saved = new Set([...basePrinters.keys()]);
   $("#printer-count").textContent = cfg.printers.length ? String(cfg.printers.length) : "";
   $("#plates").innerHTML = cfg.printers.map((p, i) => {
     const model = modelFor(p);
-    const changed = !p.previous_serial || !saved.has(p.previous_serial) ||
-      JSON.stringify(stripLocal(p)) !== basePrinters.get(p.previous_serial);
+    // Include replacement credentials in change tracking without displaying them.
+    const changed = JSON.stringify(p) !== basePrinters.get(p.previous_serial);
     const link = p.tls ? (p.insecure_skip_verify ? "TLS, certificate not checked" : "TLS, certificate checked") : "Plain MQTT, no TLS";
     const code = p.access_code ? "New code entered" : p.has_access_code ? "Stored" : `<span class="missing">Missing</span>`;
     return `<article class="plate" aria-label="Printer ${esc(p.serial)}">
@@ -678,7 +689,7 @@ function renderPlates() {
         <dt>Address</dt><dd class="mono">${esc(p.address)}</dd>
         <dt>Link</dt><dd>${link}</dd>
         <dt>Code</dt><dd>${code}</dd>
-        <dt>Camera</dt><dd>${hasCamera(p) ? "Supported" : "Not supported"}</dd>
+        <dt>Camera</dt><dd>${cameraSupport(model)}</dd>
       </dl>
       <div class="plate-actions">
         <button type="button" data-edit="${i}">Edit</button>
@@ -793,13 +804,14 @@ function render() {
 }
 
 /* ---- Change tracking and the save bar ---- */
-const stripLocal = p => { const { access_code, previous_serial, has_access_code, ...rest } = p; return rest; };
 const snapshot = () => JSON.stringify(cfg);
 let barTimer = 0;
 function setBar(state, msg) {
   clearTimeout(barTimer);
   const bar = $("#savebar");
   bar.dataset.state = state;
+  bar.inert = state === "idle";
+  $("#main").inert = state === "busy";
   $("#save-msg").textContent = msg;
   $("#save-elapsed").textContent = ""; $("#reload").hidden = true;
   const busy = state === "busy";
@@ -815,20 +827,26 @@ function refreshDirty() {
 }
 
 /* ---- Loading and saving ---- */
-async function load() {
-  const res = await fetch(API, { cache: "no-store" });
-  if (!res.ok) throw new Error(`The proxy answered ${res.status}.`);
-  const data = await res.json();
+// Fetch the settings once per attempt, including during a restart.
+async function readSettings(signal) {
+  // Read from the current process, not a cached response.
+  const res = await fetch(API, { cache: "no-store", signal });
+  if (!res.ok) throw new Error(`The proxy returned HTTP ${res.status}.`);
+  return res.json();
+}
+
+// Commit one server response as the new editable baseline.
+function load(data) {
   cfg = data.config; meta = data.meta;
-  basePrinters = new Map();
+  basePrinters.clear();
   for (const p of cfg.printers) {
     p.previous_serial = p.serial;
-    basePrinters.set(p.serial, JSON.stringify(stripLocal(p)));
+    basePrinters.set(p.serial, JSON.stringify(p));
   }
   baseline = snapshot();
+  $(".bar nav").hidden = !cfg.camera_enabled || !cfg.printers.length || !!meta.startup_error;
   render();
   $("#main").removeAttribute("aria-busy");
-  return data;
 }
 
 function validateForm() {
@@ -856,24 +874,26 @@ function validateForm() {
   return true;
 }
 
+// Keep one immutable draft until the save and restart finish.
 async function save() {
-  if (!validateForm()) return;
+  if (!cfg || dlg.open || $("#main").inert || snapshot() === baseline || !validateForm()) return;
   plateTest.invalidate();
   const oldStart = meta.started;
   setBar("busy", "Saving…");
   let res, body;
   try {
-    res = await fetch(API, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
+    res = await fetch(API, { method: "PUT", signal: AbortSignal.timeout(30000), headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
     body = await res.json();
   } catch {
-    setBar("error", "The proxy could not be reached. Nothing was saved.");
+    setBar("error", "No save confirmation. Check the saved settings before retrying.");
     return;
   }
   if (!res.ok) { setBar("error", body.error || `Saving failed with status ${res.status}.`); return; }
+  // Stay on the public URL behind a reverse proxy or a mapped container port.
+  const previousPort = JSON.parse(baseline).http_port;
   baseline = snapshot();
-
   const port = Number(location.port || (location.protocol === "https:" ? 443 : 80));
-  if (body.http_port !== port) {
+  if (!meta.env_overrides.http_port && port === previousPort && body.http_port !== port) {
     setBar("busy", `Saved. Moving to port ${body.http_port}…`);
     const url = new URL(location.href); url.port = String(body.http_port);
     setTimeout(() => location.assign(url), 2500);
@@ -886,9 +906,10 @@ async function save() {
     await new Promise(r => setTimeout(r, 700));
     $("#save-elapsed").textContent = `${Math.round((Date.now() - began) / 1000)} s`;
     try {
-      const data = await fetch(API, { cache: "no-store" }).then(r => r.ok ? r.json() : null);
-      if (!data || data.meta.started === oldStart) continue;
-      await load();
+      // A stalled connection must not extend the restart deadline.
+      const data = await readSettings(AbortSignal.timeout(Math.max(1, deadline - Date.now())));
+      if (data.meta.started === oldStart) continue;
+      load(data);
       if (data.meta.startup_error) setBar("error", "The new settings could not start. Fix them and save again.");
       else setBar("done", "Saved and applied.");
       return;
@@ -898,7 +919,8 @@ async function save() {
   $("#reload").hidden = false;
 }
 
-function guard(e) { if (snapshot() !== baseline) e.preventDefault(); }
+// No editable draft exists until the first response arrives.
+function guard(e) { if (cfg && snapshot() !== baseline) e.preventDefault(); }
 
 /* ---- Printer dialog ---- */
 const dlg = $("#dlg");
@@ -1033,19 +1055,14 @@ function submitPrinter(e) {
   if (!d.address) return dialogFail("Enter the printer's IP address or host name, for example 192.168.1.42.", $("#p-address"));
   if (!code && codeNeeded()) return dialogFail("Enter the printer's access code.", $("#p-code"));
   const prev = editing >= 0 ? cfg.printers[editing] : {};
-  const p = {
-    serial: d.serial, alias, name: d.name, model: d.model, address: d.address,
-    settings: {},
-    tls: d.tls, insecure_skip_verify: d.insecure_skip_verify,
-    username: d.username,
-    has_access_code: !!prev.has_access_code,
-  };
+  // Preserve field order on edits so opening and accepting a dialog is a no-op.
+  const p = { ...prev, ...d, alias, settings: {}, has_access_code: !!prev.has_access_code };
   for (const [key, input] of printerSettingInputs) {
     const value = input.value.trim();
     if (value) p.settings[key] = value;
   }
-  if (prev.previous_serial) p.previous_serial = prev.previous_serial;
   if (code) p.access_code = code;
+  else delete p.access_code;
   if (editing >= 0) cfg.printers[editing] = p; else cfg.printers.push(p);
   dlg.close();
   renderPlates(); refreshDirty();
@@ -1166,7 +1183,9 @@ $("#main").addEventListener("input", e => {
   } else if (el.dataset.l) {
     const l = cfg.listen[Number(el.dataset.l)], k = el.dataset.k;
     l[k] = k === "tls" ? el.checked : k === "port" ? Number(el.value) : el.value;
-    if (k === "tls") renderListeners();
+    if (k === "tls") {
+      for (const input of el.closest(".listener").querySelectorAll("input[type=text]")) input.disabled = !l.tls;
+    }
   }
   refreshDirty();
 });
@@ -1464,8 +1483,14 @@ $("#listeners").addEventListener("click", e => {
   $("#add-listener").focus();
 });
 $("#add-listener").addEventListener("click", () => {
+  // Suggest the next free plain MQTT port without duplicating a listener.
   const used = new Set(cfg.listen.map(l => l.port));
-  cfg.listen.push({ port: used.has(1883) ? 1884 : 1883, tls: false, cert_file: "", key_file: "" });
+  used.add(cfg.http_port);
+  if (cfg.camera_enabled) used.add(6000);
+  // Start with the standard plain MQTT port.
+  let port = 1883;
+  while (used.has(port)) port++;
+  cfg.listen.push({ port, tls: false, cert_file: "", key_file: "" });
   renderListeners(); refreshDirty();
   $(`#listeners .listener:last-child input`).focus();
 });
@@ -1480,11 +1505,11 @@ window.addEventListener("beforeunload", guard);
 document.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key === "s") {
     e.preventDefault();
-    if (!dlg.open && snapshot() !== baseline) save();
+    save();
   }
 });
 
-load().catch(err => {
+readSettings(AbortSignal.timeout(15000)).then(load).catch(err => {
   $("#file").textContent = "The settings could not be loaded. " + err.message + " Reload the page to try again.";
 });
 </script>
