@@ -91,27 +91,23 @@ func (l *listener) Serve(establish listeners.EstablishFn) {
 	}
 }
 
-// Close lets Mochi disconnect registered clients, then interrupts all remaining
-// sockets. A blocked disconnect write must not prevent the forced close.
+// Close lets Mochi disconnect clients before joining all accepted sessions.
 func (l *listener) Close(closeClients listeners.CloseFn) {
 	_ = l.tcp.Close()
+	closeClients(l.ID())
+	l.interrupt()
+	l.clients.Wait()
+}
+
+// interrupt also closes sockets waiting for TLS, CONNECT or a blocked write.
+func (l *listener) interrupt() {
 	l.mu.Lock()
-	// sockets belongs exclusively to shutdown after the swap.
+	// Only the first caller takes ownership of the sockets.
 	sockets := l.sockets
 	l.sockets = nil
 	l.mu.Unlock()
-	// interrupt also reaches clients still waiting for TLS or CONNECT.
-	interrupt := func() {
-		// raw is the TCP connection beneath either transport.
-		for raw := range sockets {
-			_ = raw.Close()
-		}
+	// Close the TCP socket beneath either transport.
+	for raw := range sockets {
+		_ = raw.Close()
 	}
-	// timer limits the time available for graceful disconnects.
-	timer := time.AfterFunc(time.Second, interrupt)
-	closeClients(l.ID())
-	if timer.Stop() {
-		interrupt()
-	}
-	l.clients.Wait()
 }

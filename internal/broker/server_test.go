@@ -1,6 +1,7 @@
 // These tests protect listener and injector lifetime across startup and shutdown.
 // A failed bind can strand a port, and an incomplete handshake can stall Close.
-// Normal MQTT client tests cover neither failure path.
+// A takeover can also block one listener on a write to a different listener.
+// Normal MQTT client tests do not leave handshakes or disconnects pending.
 package broker
 
 import (
@@ -9,9 +10,11 @@ import (
 	"log/slog"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/mochi-mqtt/server/v2/packets"
 
 	"bambu-mqtt-proxy/internal/config"
 	"bambu-mqtt-proxy/internal/printer"
@@ -183,6 +186,42 @@ func TestCloseDuringHandshake(t *testing.T) {
 			probe.Close()
 		})
 	}
+}
+
+func TestCloseAcrossListeners(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newTestConfig(t, 0)
+		logger := slog.New(slog.DiscardHandler)
+		srv, err := New(cfg, routing.NewTable([]string{cfg.Printers[0].Serial}, nil), nil, NewInjector(logger), logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Model simultaneous takeovers so either shutdown order encounters a
+		// real Mochi disconnect blocked on the other listener's transport.
+		var endpoints [2]*listener
+		for i := range endpoints {
+			ln, _ := srv.srv.Listeners.Get(fmt.Sprintf("tcp-0-%d", i))
+			endpoints[i] = ln.(*listener)
+		}
+		for i, ln := range endpoints {
+			raw, peer := net.Pipe()
+			defer peer.Close()
+			ln.sockets[raw] = struct{}{}
+			old := srv.srv.NewClient(raw, ln.ID(), ln.ID(), false)
+			endpoints[1-i].clients.Go(func() { _ = srv.srv.DisconnectClient(old, packets.ErrSessionTakenOver) })
+		}
+		synctest.Wait()
+		closed := make(chan error, 1)
+		go func() { closed <- srv.Close() }()
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("shutdown stalled on the other listener")
+		}
+	})
 }
 
 func TestCloseOnServingServerKeepsWorking(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"time"
 
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/listeners"
@@ -51,6 +52,8 @@ func (i *Injector) PublishDownstream(topic string, payload []byte) {
 type Server struct {
 	// srv owns the broker, hooks, and listeners.
 	srv *mqtt.Server
+	// listeners share one shutdown deadline across MQTT session takeovers.
+	listeners []*listener
 }
 
 // New assembles the downstream broker: mochi server, bridge hook, and one
@@ -91,9 +94,12 @@ func New(cfg *config.Config, table *routing.Table, links Sender, inject *Injecto
 				MinVersion:   tls.VersionTLS12,
 			}
 		}
-		if err := srv.AddListener(&listener{cfg: lc}); err != nil {
+		// Keep the bound listener available for cross-port shutdown.
+		endpoint := &listener{cfg: lc}
+		if err := srv.AddListener(endpoint); err != nil {
 			return fail(fmt.Errorf("add listener %d: %w", i, err))
 		}
+		s.listeners = append(s.listeners, endpoint)
 	}
 	// Every listener is bound. Publishing the server and the routing table
 	// into the injector is the last step, so a failed construction never
@@ -110,5 +116,21 @@ func (s *Server) Serve() error {
 
 // Close stops the broker and its listeners.
 func (s *Server) Close() error {
-	return s.srv.Close()
+	// Mochi closes ports sequentially, but a takeover on one port can block
+	// writing to another. Bound the entire disconnect phase, not each port.
+	done := make(chan struct{})
+	// Interrupt every remaining socket when graceful shutdown stalls.
+	timer := time.AfterFunc(time.Second, func() {
+		// Each listener may also interrupt itself during normal shutdown.
+		for _, endpoint := range s.listeners {
+			endpoint.interrupt()
+		}
+		close(done)
+	})
+	// Join the timer callback if it has already started.
+	err := s.srv.Close()
+	if !timer.Stop() {
+		<-done
+	}
+	return err
 }
