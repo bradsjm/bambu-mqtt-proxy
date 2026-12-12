@@ -2,7 +2,8 @@
 // command prefix can hide excess data even when action validation passes.
 // Multipart framing alone cannot detect stale first frames or a HEAD request
 // that starts capture and never returns. Normal control requests do not
-// cover a cancellation before dispatch or scoped IPv6 camera dialing.
+// cover cancellation before dispatch. A decoded camera address can still
+// lose its scope when constructing the FFmpeg input with escaped credentials.
 package camera
 
 import (
@@ -682,12 +683,12 @@ func (f *fakeCommander) Light(string, bool) error {
 }
 
 func TestCameraIPv6Zone(t *testing.T) {
-	p := config.Printer{Address: "[fe80::1%25eth0]:8883"}
+	p := config.Printer{Address: "[fe80::1%25eth0]:8883", Username: "a@b", Password: "x%25:/"}
 	if got, err := cameraAddress(p); err != nil || got != "[fe80::1%eth0]:6000" {
 		t.Errorf("camera endpoint = %q, %v", got, err)
 	}
-	if got, err := rtspsAddress(p); err != nil || got != "[fe80::1%eth0]:322" {
-		t.Errorf("RTSPS endpoint = %q, %v", got, err)
+	if got, err := rtspsURL(p); err != nil || got != "rtsps://a%40b:x%2525%3A%2F@[fe80::1%eth0]:322/streaming/live/1" {
+		t.Errorf("incorrect FFmpeg input host or user info: %v", err)
 	}
 }
 

@@ -500,30 +500,17 @@ func (c *capture) streamRTSPSOnce(ctx context.Context, connectionID uint64) bool
 	}
 }
 
-// rtspsURL builds the printer RTSPS endpoint from its configured host and
-// credentials. Structured URL construction escapes credentials and
-// net.JoinHostPort preserves IPv6 host syntax.
+// rtspsURL escapes the credentials but leaves the host in dial form.
+// FFmpeg passes a bracketed IPv6 zone directly to the system resolver.
 func rtspsURL(printer config.Printer) (string, error) {
-	address, err := rtspsAddress(printer)
-	if err != nil {
-		return "", err
-	}
-	u := url.URL{
-		Scheme: "rtsps",
-		Host:   address,
-		Path:   "/streaming/live/1",
-		User:   url.UserPassword(printer.Username, printer.Password),
-	}
-	return u.String(), nil
-}
-
-func rtspsAddress(printer config.Printer) (string, error) {
-	// Use the interface name from the decoded MQTT authority.
+	// Decode the MQTT authority once, including the zone separator.
 	host, err := printer.DialHost()
 	if err != nil || strings.TrimSpace(host) == "" {
 		return "", fmt.Errorf("invalid printer address")
 	}
-	return net.JoinHostPort(strings.TrimSpace(host), "322"), nil
+	// Escape user info independently so a literal percent cannot alter the host.
+	user := url.UserPassword(printer.Username, printer.Password)
+	return "rtsps://" + user.String() + "@" + net.JoinHostPort(host, "322") + "/streaming/live/1", nil
 }
 
 // publish stamps the frame with its sequence and capture time, stores it as

@@ -1,3 +1,6 @@
+// Archive transfers must reach the printer on both TLS sockets. An EPSV
+// data address loses the control socket's zone. An IPv4 transfer cannot
+// show whether the dialer restores it on the negotiated port.
 package jobpreview
 
 import (
@@ -12,6 +15,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -20,6 +24,24 @@ import (
 	"testing"
 	"time"
 )
+
+func TestFTPSDataZone(t *testing.T) {
+	// Observe net.Dialer's target before it opens a socket.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dial := tlsDial(ctx, time.Time{}, &tls.Config{ServerName: "fe80:0::1%eth0"})
+	for _, tc := range []struct{ address, want string }{
+		{"[fe80::1%eth0]:990", "[fe80::1%eth0]:990"},
+		{"[fe80::1]:49281", "[fe80::1%eth0]:49281"},
+		{"[fe80::2]:49281", "[fe80::2]:49281"},
+	} {
+		_, err := dial("tcp", tc.address)
+		var op *net.OpError
+		if !errors.Is(err, context.Canceled) || !errors.As(err, &op) || op.Addr == nil || op.Addr.String() != tc.want {
+			t.Errorf("dial %s: %v, want canceled dial to %s", tc.address, err, tc.want)
+		}
+	}
+}
 
 // fakeFTPSCert creates a throwaway TLS certificate.
 func fakeFTPSCert() (tls.Certificate, error) {

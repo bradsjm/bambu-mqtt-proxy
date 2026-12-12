@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"path"
 	"slices"
 	"strings"
@@ -20,7 +21,22 @@ const readCap = int64(64 << 20)
 
 // tlsDial returns a context-bound implicit TLS dialer with one absolute deadline.
 func tlsDial(ctx context.Context, deadline time.Time, cfg *tls.Config) func(string, string) (net.Conn, error) {
+	// A zone selects an interface, not a certificate identity.
+	peer, _ := netip.ParseAddr(cfg.ServerName)
+	if peer.Zone() != "" {
+		cfg = cfg.Clone()
+		cfg.ServerName = peer.WithZone("").String()
+	}
 	return func(network, address string) (net.Conn, error) {
+		// FTP keeps only the IP from the control socket for EPSV. Restore
+		// the zone on that same IP without changing the selected data port.
+		if peer.Zone() != "" {
+			// The control socket already has a zone and does not match.
+			if dst, err := netip.ParseAddrPort(address); err == nil && dst.Addr() == peer.WithZone("") {
+				address = netip.AddrPortFrom(peer, dst.Port()).String()
+			}
+		}
+		// Apply the same cancellation and deadline to both sockets.
 		raw, err := (&net.Dialer{}).DialContext(ctx, network, address)
 		if err != nil {
 			return nil, err
