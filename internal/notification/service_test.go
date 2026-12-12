@@ -1,3 +1,5 @@
+// These tests protect notification eligibility, batching and delivery. A blocked
+// sender used to merge unrelated windows; direct delivery tests skip the queue.
 package notification
 
 import (
@@ -18,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 // TestEventSummaryPlatecheckKinds pins the plate-check notification map:
@@ -283,6 +286,49 @@ func TestDeliverBatchViewProblems(t *testing.T) {
 		}
 		if len(problemLines(nil)) != 0 {
 			t.Fatalf("nil problems = %q", problemLines(nil))
+		}
+	})
+}
+
+func TestBatchWindowsDuringBlockedDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := New(Settings{}, nil, printer.NewStore(nil), nil, slog.New(slog.DiscardHandler))
+		started, release := make(chan struct{}), make(chan struct{})
+		var messages []string
+		s.send = func(_ context.Context, _ Settings, title, body string, _ []byte) error {
+			if title == "busy" {
+				close(started)
+				<-release
+			} else {
+				messages = append(messages, title+":"+strings.TrimSpace(body))
+			}
+			return nil
+		}
+		go s.Run(ctx)
+		s.Observe("busy", activity.Entry{Kind: "print_finished", Time: time.Now()})
+		<-started
+
+		// The first entry spent 1.5 seconds in transit. The next two arrive
+		// one second apart but fall on opposite sides of its deadline.
+		first := time.Now().Add(-1500 * time.Millisecond)
+		s.Observe("S1", activity.Entry{Kind: "ai_warning", Time: first, Message: "A"})
+		s.Observe("S1", activity.Entry{Kind: "ai_warning", Time: time.Now(), Message: "B"})
+		<-time.After(time.Second)
+		s.Observe("S1", activity.Entry{Kind: "ai_warning", Time: time.Now(), Message: "C"})
+		// Advance the virtual clock past both batch deadlines before delivery resumes.
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if len(messages) != 2 {
+			t.Errorf("%d expired batches delivered on release, want 2", len(messages))
+		}
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+		if len(messages) != 2 || messages[0] != "S1:A\nB" || messages[1] != "S1:C" {
+			t.Errorf("messages = %q, want [S1:A\\nB S1:C]", messages)
 		}
 	})
 }

@@ -2,6 +2,7 @@ package notification
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -22,6 +23,8 @@ const batchWindow = 2 * time.Second
 type event struct {
 	// serial identifies the affected printer.
 	serial string
+	// at anchors the batch to the recorded activity, not its dequeue time.
+	at time.Time
 	// summary holds the operator message.
 	summary string
 	// pause qualifies a pause against active problems.
@@ -77,55 +80,93 @@ func (s *Service) Observe(serial string, e activity.Entry) {
 	if summary == "" {
 		return
 	}
-	ev := event{serial: serial, summary: summary, pause: e.Kind == "print_paused"}
+	// Preserve the record time even if the queue is busy.
+	ev := event{serial: serial, at: e.Time, summary: summary, pause: e.Kind == "print_paused"}
 	select {
 	case s.events <- ev:
 	default:
-		s.logger.Warn("notification dropped", "serial", serial, "kind", e.Kind)
+		s.logger.Warn("notification dropped; no retry", "serial", serial, "kind", e.Kind, "error", errors.New("activity queue full"))
 	}
 }
 
 // Run combines each printer's events in a two-second window and delivers them with one worker.
 func (s *Service) Run(ctx context.Context) error {
-	// pending retains each printer's batch until its own deadline.
+	// A bounded handoff keeps snapshot and Pushover waits off the activity path.
+	ready := make(chan []event, cap(s.events))
+	// Join the worker on cancellation, including any in-flight delivery.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Each nonempty batch belongs to a single printer.
+		for batch := range ready {
+			s.deliverBatch(ctx, batch[0].serial, batch)
+		}
+	}()
+
+	// The first event in each pending batch sets its fixed deadline.
 	pending := make(map[string][]event)
-	deadlines := make(map[string]time.Time)
+	// Hand off ownership of the expired batch without blocking observation.
+	flush := func(serial string) {
+		select {
+		case ready <- pending[serial]:
+		default:
+			s.logger.Warn("notification dropped; no retry", "serial", serial, "error", errors.New("delivery queue full"))
+		}
+		delete(pending, serial)
+	}
+	// Split expired windows even when several entries have queued before a wakeup.
+	add := func(ev event) {
+		// Activity callbacks can arrive out of order because they run unlocked.
+		batch := pending[ev.serial]
+		if len(batch) > 0 && ev.at.Sub(batch[0].at).Abs() >= batchWindow {
+			flush(ev.serial)
+			batch = nil
+		}
+		if !slices.ContainsFunc(batch, func(other event) bool {
+			return other.summary == ev.summary && other.pause == ev.pause
+		}) {
+			pending[ev.serial] = append(batch, ev)
+		}
+	}
+
+	// Reuse one timer across all printers.
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
-	timer.Stop()
+	// A nil wake channel disables the timer when there are no batches.
+	var wake <-chan time.Time
 	for {
-		var wake <-chan time.Time
-		if len(deadlines) > 0 {
-			var next time.Time
-			for _, at := range deadlines {
-				if next.IsZero() || at.Before(next) {
-					next = at
-				}
+		select {
+		case <-ctx.Done():
+			close(ready)
+			<-done
+			return nil
+		// Compare the recorded timestamp even if a timer is also ready.
+		case ev := <-s.events:
+			add(ev)
+		case <-wake:
+		}
+		// Include events already queued at the cutoff before expiring windows.
+		now := time.Now()
+		for range len(s.events) {
+			add(<-s.events)
+		}
+		// Schedule the earliest deadline that has not passed.
+		var next time.Time
+		// Each printer's window expires independently.
+		for serial, batch := range pending {
+			// The window does not slide when more events arrive.
+			deadline := batch[0].at.Add(batchWindow)
+			if !deadline.After(now) {
+				flush(serial)
+			} else if next.IsZero() || deadline.Before(next) {
+				next = deadline
 			}
+		}
+		wake = nil
+		if !next.IsZero() {
 			timer.Reset(time.Until(next))
 			wake = timer.C
 		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case ev := <-s.events:
-			if len(pending[ev.serial]) == 0 {
-				deadlines[ev.serial] = time.Now().Add(batchWindow)
-			}
-			// Each summary needs at most one place in a printer's batch.
-			if !slices.Contains(pending[ev.serial], ev) {
-				pending[ev.serial] = append(pending[ev.serial], ev)
-			}
-		case now := <-wake:
-			for serial, at := range deadlines {
-				if !at.After(now) {
-					s.deliverBatch(ctx, serial, pending[serial])
-					delete(pending, serial)
-					delete(deadlines, serial)
-				}
-			}
-		}
-		timer.Stop()
 	}
 }
 
@@ -190,7 +231,7 @@ func (s *Service) deliverBatch(ctx context.Context, serial string, evs []event) 
 	err := s.send(sendCtx, s.cfg, title, b.String(), jpeg)
 	cancelSend()
 	if err != nil {
-		s.logger.Warn("notification delivery failed", "serial", serial, "error", err)
+		s.logger.Warn("notification delivery failed; no retry", "serial", serial, "error", err)
 	}
 }
 
