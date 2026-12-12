@@ -49,7 +49,7 @@ a { color: inherit; }
 .bar nav a:hover { color: var(--text); background: var(--panel); }
 
 main { max-width: 1120px; margin: 0 auto; padding: clamp(1.5rem, 4vw, 2.75rem) clamp(1rem, 3vw, 2rem) 8rem; }
-main[aria-busy="true"] section { display: none; }
+main[aria-busy] section { display: none; }
 .intro { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .75rem 2rem;
          margin-bottom: 1.75rem; }
 h1 { margin: 0; font-size: clamp(1.6rem, 3vw, 2rem); font-weight: 650; letter-spacing: -.015em; }
@@ -66,7 +66,7 @@ h1 { margin: 0; font-size: clamp(1.6rem, 3vw, 2rem); font-weight: 650; letter-sp
 .notice.error { border-color: color-mix(in srgb, var(--error) 45%, var(--line)); }
 .notice.error .ic { color: var(--error); }
 .notice strong { color: var(--text); font-weight: 600; }
-.notice p { margin: 0; }
+.notice p { margin: 0; overflow-wrap: anywhere; }
 
 section { margin-top: 2.5rem; }
 .sec-head { display: flex; align-items: baseline; gap: .75rem; margin-bottom: .35rem; }
@@ -273,7 +273,7 @@ details .field + .check, details .check + .check { margin-top: .75rem; }
   .savebar .msg span { font-size: .85rem; }
   .savebar .actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
   .dlg-foot { flex-wrap: wrap; }
-  .bar nav a span { display: none; }
+  .bar nav a span, .brand span { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -814,9 +814,9 @@ function setBar(state, msg) {
   $("#main").inert = state === "busy";
   $("#save-msg").textContent = msg;
   $("#save-elapsed").textContent = ""; $("#reload").hidden = true;
-  const busy = state === "busy";
-  $("#save").disabled = busy; $("#discard").disabled = busy;
-  $("#save").hidden = state === "done"; $("#discard").hidden = state === "done";
+  // A restart error has no unsaved draft to discard or resubmit.
+  const editable = state === "dirty" || (state === "error" && snapshot() !== baseline);
+  $("#save").hidden = $("#discard").hidden = !editable;
   if (state === "done") barTimer = setTimeout(() => setBar("idle", ""), 5000);
 }
 function refreshDirty() {
@@ -888,7 +888,10 @@ async function save() {
     setBar("error", "No save confirmation. Check the saved settings before retrying.");
     return;
   }
-  if (!res.ok) { setBar("error", body.error || `Saving failed with status ${res.status}.`); return; }
+  if (!res.ok || !body?.saved) {
+    setBar("error", body?.error || `The proxy returned HTTP ${res.status} without confirming the save. Check the settings before retrying.`);
+    return;
+  }
   // Stay on the public URL behind a reverse proxy or a mapped container port.
   const previousPort = JSON.parse(baseline).http_port;
   baseline = snapshot();
@@ -910,8 +913,10 @@ async function save() {
       const data = await readSettings(AbortSignal.timeout(Math.max(1, deadline - Date.now())));
       if (data.meta.started === oldStart) continue;
       load(data);
-      if (data.meta.startup_error) setBar("error", "The new settings could not start. Fix them and save again.");
-      else setBar("done", "Saved and applied.");
+      if (data.meta.startup_error) {
+        setBar("error", "Saved, but the proxy could not start. See the error above.");
+        $("#notices").scrollIntoView({ block: "center" });
+      } else setBar("done", "Saved and applied.");
       return;
     } catch { /* restarting */ }
   }
@@ -1510,6 +1515,7 @@ document.addEventListener("keydown", e => {
 });
 
 readSettings(AbortSignal.timeout(15000)).then(load).catch(err => {
+  $("#main").setAttribute("aria-busy", "false");
   $("#file").textContent = "The settings could not be loaded. " + err.message + " Reload the page to try again.";
 });
 </script>
