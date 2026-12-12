@@ -1,3 +1,6 @@
+// These tests protect catalog refresh, recovery, caching and lookup semantics.
+// An unverified result 201 can hide failures or block the first full version zero.
+// Single-response and cache-load cases cannot detect that sequence.
 package hmscodes
 
 import (
@@ -12,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -497,6 +501,35 @@ func TestCatalogLifecycle(t *testing.T) {
 				tc.check(t, env)
 			}
 		})
+	}
+}
+
+func TestCatalogAfterInitial201(t *testing.T) {
+	var body atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body.Load().(string))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "", []string{lifeSerial}, discardLogger())
+	for i, step := range []struct {
+		response string
+		state    State
+		message  string
+	}{
+		{`{"result":201}`, StateReady, ""},
+		{`{"result":500}`, StateFailed, ""},
+		{`{"result":201}`, StateReady, ""},
+		{fullBody("0", hmsEntry("0700700000020004", lifeHMSA), ""), StateReady, lifeHMSA},
+		{fullBody("0", hmsEntry("0700700000020004", lifeHMSB), ""), StateReady, lifeHMSA},
+		{`{"result":500}`, StateReady, lifeHMSA},
+	} {
+		body.Store(step.response)
+		c.refresh(t.Context(), lifePrefix)
+		got := c.Snapshot(lifeSerial).HMS(lifeAttr, lifeCode)
+		wantListed, wantError := step.message != "", step.state == StateFailed
+		if got.State != step.state || got.Message != step.message || got.Listed != wantListed || (got.Err != "") != wantError {
+			t.Errorf("step %d: HMS = %+v, want state %v and message %q", i+1, got, step.state, step.message)
+		}
 	}
 }
 

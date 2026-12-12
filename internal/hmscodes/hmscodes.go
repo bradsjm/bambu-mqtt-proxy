@@ -62,6 +62,8 @@ type Lookup struct {
 type table struct {
 	// state reports whether the table resolves codes.
 	state State
+	// verified distinguishes a full catalog, even at version zero, from a 201 placeholder.
+	verified bool
 	// version is the last full catalog version.
 	version int64
 	// err holds the last failure text.
@@ -166,7 +168,7 @@ func New(baseURL, dir string, serials []string, logger *slog.Logger) *Catalog {
 			c.logger.Warn("Bambu message catalog cache invalid; downloading the full catalog", "operation", "load message catalog cache", "prefix", prefix, "path", path, "error", cacheErr, "next_action", "downloading the full catalog")
 			continue
 		}
-		c.tables[prefix] = &table{state: StateReady, version: version, hms: hmsMap, errors: errMap}
+		c.tables[prefix] = &table{state: StateReady, verified: true, version: version, hms: hmsMap, errors: errMap}
 	}
 	return c
 }
@@ -274,7 +276,7 @@ func (c *Catalog) refresh(ctx context.Context, prefix string) time.Duration {
 	c.mu.Unlock()
 	// curVersion is the conditional request version.
 	var curVersion int64
-	if cur != nil && cur.state == StateReady {
+	if cur != nil && cur.verified {
 		curVersion = cur.version
 	}
 	// requestURL is the catalog query for the prefix.
@@ -336,7 +338,7 @@ func (c *Catalog) refresh(ctx context.Context, prefix string) time.Duration {
 			// health codes without text stay hidden instead of
 			// Loading forever. This does not establish a verified
 			// empty catalog.
-			c.tables[prefix] = &table{state: StateReady, hms: make(map[string]string), errors: make(map[string]string)}
+			c.tables[prefix] = &table{state: StateReady}
 		}
 		c.mu.Unlock()
 		c.logger.Debug("Bambu message catalog unchanged", "prefix", prefix)
@@ -345,13 +347,10 @@ func (c *Catalog) refresh(ctx context.Context, prefix string) time.Duration {
 	c.mu.Lock()
 	// cur3 is the table at version comparison time.
 	cur3 := c.tables[prefix]
-	// replace reports whether the download is newer.
-	replace := true
-	if cur3 != nil && cur3.state == StateReady && version <= cur3.version {
-		replace = false
-	}
+	// replace accepts the first full download or a newer version.
+	replace := cur3 == nil || !cur3.verified || version > cur3.version
 	if replace {
-		c.tables[prefix] = &table{state: StateReady, version: version, hms: hmsMap, errors: errMap}
+		c.tables[prefix] = &table{state: StateReady, verified: true, version: version, hms: hmsMap, errors: errMap}
 	}
 	c.mu.Unlock()
 	if !replace {
@@ -367,13 +366,13 @@ func (c *Catalog) refresh(ctx context.Context, prefix string) time.Duration {
 	return 24 * time.Hour
 }
 
-// publishFailure keeps an existing Ready table and otherwise publishes Failed
+// publishFailure keeps a verified catalog and otherwise publishes Failed
 // with the underlying error text.
 func (c *Catalog) publishFailure(prefix, requestURL string, err error) {
 	c.mu.Lock()
 	// cur is the currently published table.
 	cur := c.tables[prefix]
-	if cur == nil || cur.state != StateReady {
+	if cur == nil || !cur.verified {
 		c.tables[prefix] = &table{state: StateFailed, err: err.Error()}
 	}
 	c.mu.Unlock()
