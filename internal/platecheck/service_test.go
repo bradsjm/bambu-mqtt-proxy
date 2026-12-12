@@ -1,3 +1,6 @@
+// Plate and layer decisions must respect live reports, cancellation and retry limits.
+// A canceled retry could overwrite a valid finding or announce a false failure.
+// Job replacement tests do not cover shutdown during a low-clarity retry.
 package platecheck
 
 import (
@@ -547,7 +550,7 @@ func TestFirstLayerRetryPauseGuards(t *testing.T) {
 		{"state changes", func(f *fixture, _ context.CancelFunc) {
 			f.client.layerHook = func() { f.state.doc = reportDoc("PAUSED", 2, 0) }
 		}, "print_paused"},
-		{"context expires", func(f *fixture, cancel context.CancelFunc) { f.client.layerHook = cancel }, errorCategory(context.Canceled)},
+		{"shutdown", func(f *fixture, cancel context.CancelFunc) { f.client.layerHook = cancel }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "RUNNING")
@@ -559,7 +562,7 @@ func TestFirstLayerRetryPauseGuards(t *testing.T) {
 			f.clock.advance(layerRetryDelay)
 			f.deliver(ctx, reportDoc("RUNNING", 2, 0))
 			got := f.layer()
-			if f.commands.pauses != 0 || got.State != "warning" || got.Pause != "" || got.Reason != tc.reason || f.countEvents("platecheck_layer1_warning") != 1 {
+			if f.commands.pauses != 0 || got.State != "warning" || got.Pause != "" || got.Reason != tc.reason || f.countEvents("platecheck_layer1_warning") != 1 || (tc.reason == "" && f.hasEvent("platecheck_layer1_skipped")) {
 				t.Fatalf("guarded retry pause: pauses %d state %+v", f.commands.pauses, got)
 			}
 		})

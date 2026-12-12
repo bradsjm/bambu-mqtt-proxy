@@ -37,6 +37,9 @@ func (w *worker) checkLayer(parent context.Context, retry bool) {
 	operation := operationOf(ctx)
 	started := time.Now()
 	doc, online, _ := w.s.state.Get(w.printer.Serial)
+	if parent.Err() != nil {
+		return
+	}
 	state, _ := doc.GcodeState()
 	layer, hasLayer := doc.Layer()
 	if reason := layerLiveReason(online, state, layer, hasLayer, retry); reason != "" {
@@ -48,7 +51,7 @@ func (w *worker) checkLayer(parent context.Context, retry bool) {
 		w.setLayerStatus("checking", "", nil)
 	}
 	boundary := w.s.now()
-	if light, _ := doc.ChamberLight(); light == "off" {
+	if light, _ := doc.ChamberLight(); light == "off" && ctx.Err() == nil {
 		if w.s.commands.Light(w.printer.Serial, true) == nil {
 			boundary = w.s.now()
 		}
@@ -56,7 +59,13 @@ func (w *worker) checkLayer(parent context.Context, retry bool) {
 	images := make([][]byte, 0, 2)
 	captured := make([]Frame, 0, 2)
 	for range 2 {
+		if parent.Err() != nil {
+			return
+		}
 		frame, err := w.s.frames.Capture(ctx, w.printer.Serial, boundary)
+		if parent.Err() != nil {
+			return
+		}
 		if err != nil {
 			reason := errorCategory(err)
 			w.layerCheckSkip("error", reason, operation, retry)
@@ -68,6 +77,9 @@ func (w *worker) checkLayer(parent context.Context, retry bool) {
 		boundary = frame.Captured.Add(2 * time.Second)
 	}
 	result, err := w.s.client.EvaluateFirstLayer(ctx, images, config.DisplayModel(w.printer.Model, w.printer.Serial))
+	if parent.Err() != nil {
+		return
+	}
 	if err != nil || !validLayerResult(result) {
 		reason := "bad_response"
 		if err != nil {
@@ -105,6 +117,9 @@ func (w *worker) checkLayer(parent context.Context, retry bool) {
 		w.logLayerOutcome(operation, decision, "", &result, state, layer, hasLayer, captured, time.Since(started).Milliseconds())
 	case "pause":
 		doc, online, _ = w.s.state.Get(w.printer.Serial)
+		if parent.Err() != nil {
+			return
+		}
 		state, _ = doc.GcodeState()
 		layer, hasLayer = doc.Layer()
 		if reason := layerLiveReason(online, state, layer, hasLayer, retry); reason != "" {
@@ -120,7 +135,13 @@ func (w *worker) checkLayer(parent context.Context, retry bool) {
 		}
 		w.setLayerStatus(decision, "", &result)
 		issues := layerIssues(result, w.s.settings.FirstLayer.PauseConfidence, false)
+		if ctx.Err() != nil {
+			return
+		}
 		pauseErr := w.s.commands.Pause(w.printer.Serial)
+		if parent.Err() != nil {
+			return
+		}
 		if pauseErr != nil {
 			w.setLayerPause("failed")
 			w.layerEvent("platecheck_layer1_pause_failed", activity.Error, "First-layer pause command failed: "+issues+", check the printer", operation)

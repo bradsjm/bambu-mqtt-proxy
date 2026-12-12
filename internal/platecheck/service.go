@@ -85,6 +85,14 @@ type pendingCommand struct {
 	prepare bool
 }
 
+// report binds a queued event to the job observed at dispatch.
+type report struct {
+	// Event carries the ordered printer transition.
+	printer.Event
+	// generation distinguishes jobs with identical live state.
+	generation uint64
+}
+
 // worker serializes report-driven work for one printer.
 type worker struct {
 	// s holds shared immutable dependencies.
@@ -92,9 +100,13 @@ type worker struct {
 	// printer identifies the configured printer.
 	printer config.Printer
 	// events buffers reports without blocking the report path.
-	events chan printer.Event
-	// mu protects display state.
+	events chan report
+	// mu protects display state and the active job boundary.
 	mu sync.Mutex
+	// generation advances in the report callback, even during inference.
+	generation uint64
+	// cancel interrupts work already running for a replaced job.
+	cancel context.CancelFunc
 	// status holds the last automatic result.
 	status ModuleState
 	// pass1Done prevents duplicate first passes across PREPARE-to-RUNNING.
@@ -107,6 +119,8 @@ type worker struct {
 	stopSent bool
 	// pending tracks an unresolved startup stop.
 	pending *pendingCommand
+	// layerStarted latches the initial attempt separately from its clarity retry.
+	layerStarted bool
 	// layerPending tracks an unresolved first-layer pause.
 	layerPending *pendingCommand
 	// layerRetryAt is when the one low-clarity retry becomes due; zero means no retry is pending.
@@ -127,7 +141,7 @@ func New(printers []config.Printer, settings Settings, client DecisionClient, fr
 	s := &Service{printers: append([]config.Printer(nil), printers...), settings: settings, client: client, frames: frames, state: state, commands: commands, log: log.With("origin", "platecheck"), workers: make(map[string]*worker), now: time.Now}
 	s.newClient = func(settings Settings, log *slog.Logger) DecisionClient { return NewClient(settings, log) }
 	for _, p := range printers {
-		s.workers[p.Serial] = &worker{s: s, printer: p, events: make(chan printer.Event, 64), status: s.idleStatus()}
+		s.workers[p.Serial] = &worker{s: s, printer: p, events: make(chan report, 64), status: s.idleStatus()}
 	}
 	if state != nil {
 		state.Subscribe(s.observe)
@@ -156,8 +170,25 @@ func (s *Service) observe(event printer.Event) {
 		return
 	}
 	if w := s.workers[event.Serial]; w != nil {
+		w.mu.Lock()
+		if event.NewJob {
+			w.generation++
+			if w.cancel != nil {
+				w.cancel()
+			}
+			// Only the ordered callback enqueues reports. Discard the obsolete backlog.
+			for range len(w.events) {
+				select {
+				case <-w.events:
+				default:
+				}
+			}
+		}
+		// queued carries the generation even if a new job starts before dequeue.
+		queued := report{Event: event, generation: w.generation}
+		w.mu.Unlock()
 		select {
-		case w.events <- event:
+		case w.events <- queued:
 		default:
 			s.log.Warn("Plate-check report queue full", "serial", event.Serial)
 		}
@@ -195,14 +226,26 @@ func (w *worker) run(ctx context.Context) {
 }
 
 // handle derives passes and command outcomes directly from reports.
-func (w *worker) handle(ctx context.Context, e printer.Event) {
+func (w *worker) handle(parent context.Context, e report) {
 	if slices.Contains(e.Kinds, "connected") || slices.Contains(e.Kinds, "disconnected") {
 		return
 	}
+	w.mu.Lock()
+	if e.generation != w.generation {
+		w.mu.Unlock()
+		return
+	}
+	if e.NewJob {
+		w.status = w.s.idleStatus()
+	}
+	// Register cancellation under the generation lock so replacement cannot miss it.
+	ctx, cancel := context.WithCancel(parent)
+	w.cancel = cancel
+	w.mu.Unlock()
+	defer cancel()
 	state, _ := e.Cur.GcodeState()
 	prev, _ := e.Prev.GcodeState()
 	layer, hasLayer := e.Cur.Layer()
-	w.resolve(e)
 	preparing := slices.Contains(e.Kinds, "print_preparing")
 	started := slices.Contains(e.Kinds, "print_started")
 	initial := slices.Contains(e.Kinds, "state_initial")
@@ -210,11 +253,10 @@ func (w *worker) handle(ctx context.Context, e printer.Event) {
 		// A new print clears every finding and outstanding command from the previous print.
 		w.pass1Done, w.homingSeen, w.homingDone, w.stopSent = false, false, false, false
 		w.pending, w.layerPending, w.layerRetryAt = nil, nil, time.Time{}
-		w.mu.Lock()
-		w.status = w.s.idleStatus()
-		w.mu.Unlock()
+		w.layerStarted = false
 		w.s.log.Debug("Plate-check new print reset", "serial", e.Serial, "gcode_state", state, "prev_gcode_state", prev)
 	}
+	w.resolve(ctx, e.Event)
 	if initial {
 		// Attaching to a print never admits an automatic startup check.
 		w.pass1Done, w.homingDone = true, true
@@ -233,6 +275,9 @@ func (w *worker) handle(ctx context.Context, e printer.Event) {
 	if (preparing || started) && !w.pass1Done {
 		w.pass1Done = true
 		w.check(ctx, false)
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	if w.homingSeen && w.pass1Done && !w.homingDone && !w.stopSent {
 		// PREPARE still reports the previous job's layer_num; only RUNNING resets it.
@@ -254,7 +299,8 @@ func (w *worker) handle(ctx context.Context, e printer.Event) {
 			w.checkLayer(ctx, true)
 		}
 	}
-	if slices.Contains(e.Kinds, "first_layer_complete") && w.s.settings.FirstLayer.On() {
+	if !w.layerStarted && slices.Contains(e.Kinds, "first_layer_complete") && w.s.settings.FirstLayer.On() {
+		w.layerStarted = true
 		if w.stopSent {
 			w.layerSkip("skipped", "startup_stopped", 0)
 			w.logLayerOutcome(0, "skipped", "startup_stopped", nil, state, layer, hasLayer, nil, 0)
@@ -299,6 +345,9 @@ func (w *worker) check(parent context.Context, homing bool) {
 	}
 	started := time.Now()
 	doc, online, _ := w.s.state.Get(w.printer.Serial)
+	if parent.Err() != nil {
+		return
+	}
 	state, _ := doc.GcodeState()
 	layer, hasLayer := doc.Layer()
 	if reason := w.startupReason(doc, online); reason != "" {
@@ -309,13 +358,19 @@ func (w *worker) check(parent context.Context, homing bool) {
 	w.setStatusWithReasonPass("checking", nil, "", homing)
 	boundary := w.s.now()
 	chamberLightSent := false
-	if light, _ := doc.ChamberLight(); light == "off" {
+	if light, _ := doc.ChamberLight(); light == "off" && ctx.Err() == nil {
 		if w.s.commands.Light(w.printer.Serial, true) == nil {
 			chamberLightSent = true
 			boundary = w.s.now()
 		}
 	}
+	if parent.Err() != nil {
+		return
+	}
 	frame, err := w.s.frames.Capture(ctx, w.printer.Serial, boundary)
+	if parent.Err() != nil {
+		return
+	}
 	if err != nil {
 		reason := errorCategory(err)
 		w.skipPass("error", reason, homing)
@@ -324,6 +379,9 @@ func (w *worker) check(parent context.Context, homing bool) {
 	}
 	captured := &frame
 	result, err := w.s.client.Evaluate(ctx, frame.JPEG, config.DisplayModel(w.printer.Model, w.printer.Serial))
+	if parent.Err() != nil {
+		return
+	}
 	if err != nil || !validResult(result) {
 		reason := "bad_response"
 		if err != nil {
@@ -344,6 +402,9 @@ func (w *worker) check(parent context.Context, homing bool) {
 		w.logStartupOutcome(operation, pass, decision, "", &result, state, layer, hasLayer, chamberLightSent, captured, time.Since(started).Milliseconds())
 	case "would_stop":
 		doc, online, _ = w.s.state.Get(w.printer.Serial)
+		if parent.Err() != nil {
+			return
+		}
 		state, _ = doc.GcodeState()
 		layer, hasLayer = doc.Layer()
 		if reason := w.startupReason(doc, online); reason != "" {
@@ -359,14 +420,20 @@ func (w *worker) check(parent context.Context, homing bool) {
 		}
 		w.stopSent = true
 		w.pending = &pendingCommand{layer: layer, prepare: state == "PREPARE"}
-		w.sendStop(operation, decision, &result, state, layer, hasLayer)
+		w.sendStop(ctx, operation, decision, &result, state, layer, hasLayer)
 		w.logStartupOutcome(operation, pass, decision, "", &result, state, layer, hasLayer, chamberLightSent, captured, time.Since(started).Milliseconds())
 	}
 }
 
 // sendStop sends one command without report waits.
-func (w *worker) sendStop(operation uint64, decision string, result *Result, state string, layer int, hasLayer bool) {
+func (w *worker) sendStop(ctx context.Context, operation uint64, decision string, result *Result, state string, layer int, hasLayer bool) {
+	if ctx.Err() != nil {
+		return
+	}
 	err := w.s.commands.Stop(w.printer.Serial)
+	if ctx.Err() == context.Canceled {
+		return
+	}
 	w.setStatusKeepingScores("stop_requested")
 	w.s.activity.Record(w.printer.Serial, "platecheck_stop_requested", activity.Warning, "Plate looks occupied, stopping print")
 	pendingLayer, pendingPrepare := 0, false
@@ -389,7 +456,7 @@ func (w *worker) sendStop(operation uint64, decision string, result *Result, sta
 }
 
 // resolve accepts later printer reports without confirmation clocks.
-func (w *worker) resolve(e printer.Event) {
+func (w *worker) resolve(ctx context.Context, e printer.Event) {
 	state, _ := e.Cur.GcodeState()
 	prev, _ := e.Prev.GcodeState()
 	layer, ok := e.Cur.Layer()
@@ -408,7 +475,7 @@ func (w *worker) resolve(e printer.Event) {
 				p.layer, _ = doc.Layer()
 				resendLayer, resendHasLayer := doc.Layer()
 				resendState, _ := doc.GcodeState()
-				w.sendStop(0, "would_stop", nil, resendState, resendLayer, resendHasLayer)
+				w.sendStop(ctx, 0, "would_stop", nil, resendState, resendLayer, resendHasLayer)
 				w.s.log.Debug("Plate-check stop resolved", "serial", e.Serial, "outcome", "resent", "gcode_state", state, "prev_gcode_state", prev, "pending_layer", p.layer)
 			} else if state == "RUNNING" && ok && layer > p.layer {
 				w.setStatusKeepingScores("stop_unconfirmed")

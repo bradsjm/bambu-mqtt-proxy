@@ -1,0 +1,70 @@
+// A vision result belongs to one job, with one initial layer check per job.
+// A delayed response or repeated crossing must not stop or pause another print.
+// The normal outcome and retry tests do not replace a job during inference.
+package platecheck
+
+import (
+	"context"
+	"testing"
+	"testing/synctest"
+
+	"bambu-mqtt-proxy/internal/printer"
+)
+
+func TestJobReplacementDuringInference(t *testing.T) {
+	for _, phase := range []string{"startup", "layer"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t, "IDLE")
+				store := printer.NewStore(f.s.printers)
+				f.s.state = store
+				store.Subscribe(f.s.observe)
+				store.SetOnline("01S1", true)
+				release := make(chan struct{})
+				if phase == "startup" {
+					f.client.hook = func() {
+						if f.client.calls == 1 {
+							<-release
+						} else {
+							f.client.result.PClear = .95
+						}
+					}
+					store.Apply("01S1", []byte(`{"print":{"gcode_state":"IDLE"}}`))
+					store.Apply("01S1", []byte(`{"print":{"gcode_state":"PREPARE"}}`))
+				} else {
+					f.client.result.PClear = .95
+					f.client.layerResult = LayerResult{PAssessable: .9, PTangled: .9}
+					f.client.layerHook = func() { <-release }
+					store.Apply("01S1", []byte(`{"print":{"gcode_state":"RUNNING","layer_num":1}}`))
+					store.Apply("01S1", []byte(`{"print":{"layer_num":2}}`))
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go f.s.Run(ctx)
+				synctest.Wait()
+				store.Apply("01S1", []byte(`{"print":{"gcode_state":"FINISH","print_error":50348044}}`))
+				store.Apply("01S1", []byte(`{"print":{"gcode_state":"PREPARE"}}`))
+				if phase == "layer" {
+					store.Apply("01S1", []byte(`{"print":{"gcode_state":"RUNNING","layer_num":0}}`))
+				}
+				close(release)
+				synctest.Wait()
+				if f.client.calls+f.client.layerCalls != 2 || f.commands.stops != 0 || f.commands.pauses != 0 || f.status() != "clear" || f.layer().State != "idle" || f.hasEvent("platecheck_failed") || f.hasEvent("platecheck_layer1_skipped") {
+					t.Fatalf("checks=%d layer checks=%d stops=%d pauses=%d activity=%+v", f.client.calls, f.client.layerCalls, f.commands.stops, f.commands.pauses, f.activity.Recent("01S1"))
+				}
+			})
+		})
+	}
+}
+
+func TestRepeatedLayerCrossing(t *testing.T) {
+	f := newFixture(t, "RUNNING")
+	f.client.layerResult = LayerResult{PAssessable: .9, PTangled: .9}
+	for range 2 {
+		f.event("RUNNING", 1, 0)
+		f.event("RUNNING", 2, 0, "first_layer_complete")
+	}
+	if f.client.layerCalls != 1 || f.commands.pauses != 1 {
+		t.Fatalf("layer checks=%d pauses=%d", f.client.layerCalls, f.commands.pauses)
+	}
+}
