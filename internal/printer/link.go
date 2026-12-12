@@ -84,7 +84,7 @@ func (l *link) connected(client mqtt.Client) {
 	l.cancel = cancel
 	l.mu.Unlock()
 	defer cancel()
-	l.setOnline(nil, false)
+	l.setOnline(ctx, false)
 
 	topic := "device/" + l.serial + "/report"
 	for ctx.Err() == nil && client.IsConnectionOpen() {
@@ -122,7 +122,9 @@ func (l *link) connected(client mqtt.Client) {
 
 // report delivers the printer's bytes directly to the non-blocking observer.
 func (l *link) report(_ mqtt.Client, message mqtt.Message) {
-	l.log.Debug("printer report received", "topic", message.Topic(), "payload", string(message.Payload()))
+	if l.log.Enabled(context.Background(), slog.LevelDebug) {
+		l.log.Debug("printer report received", "topic", message.Topic(), "payload", string(message.Payload()))
+	}
 	if l.onReport != nil {
 		l.onReport(l.serial, message.Topic(), message.Payload())
 	}
@@ -166,8 +168,14 @@ func (l *link) setOnline(ctx context.Context, online bool) {
 	l.transitions.Lock()
 	defer l.transitions.Unlock()
 	l.mu.Lock()
+	// Only the current callback owns its transitions. Reconnect and shutdown
+	// pass nil to mark the link offline unconditionally.
+	if ctx != nil && ctx.Err() != nil {
+		l.mu.Unlock()
+		return
+	}
 	if online {
-		online = !l.closed && ctx.Err() == nil && l.client.IsConnectionOpen()
+		online = !l.closed && l.client.IsConnectionOpen()
 	}
 	changed := l.online != online
 	l.online = online
