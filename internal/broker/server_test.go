@@ -1,3 +1,6 @@
+// These tests protect listener and injector lifetime across startup and shutdown.
+// A failed bind can strand a port, and an incomplete handshake can stall Close.
+// Normal MQTT client tests cover neither failure path.
 package broker
 
 import (
@@ -117,6 +120,68 @@ func TestNewListenerFailureReleasesPortAndInjector(t *testing.T) {
 	}
 	if err := srv2.Close(); err != nil {
 		t.Fatalf("close retry: %v", err)
+	}
+}
+
+// firstRead signals when Mochi starts reading CONNECT, before it knows the client ID.
+type firstRead struct {
+	net.Conn
+	started chan struct{}
+}
+
+func (c *firstRead) Read(buf []byte) (int, error) {
+	if c.started != nil {
+		close(c.started)
+		c.started = nil
+	}
+	return c.Conn.Read(buf)
+}
+
+func TestCloseDuringHandshake(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("TLS=%t", encrypted), func(t *testing.T) {
+			port := freePort(t)
+			cfg := newTestConfig(t, port)
+			cfg.Listen = []config.Listener{{Port: port, TLS: encrypted}}
+			logger := slog.New(slog.DiscardHandler)
+			srv, err := New(cfg, routing.NewTable([]string{cfg.Printers[0].Serial}, nil), nil, NewInjector(logger), logger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ln, ok := srv.srv.Listeners.Get(fmt.Sprintf("tcp-%d-0", port))
+			if !ok {
+				t.Fatal("listener not registered")
+			}
+			started := make(chan struct{})
+			go ln.Serve(func(id string, c net.Conn) error {
+				return srv.srv.EstablishConnection(id, &firstRead{c, started})
+			})
+			peer, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("broker did not read from peer")
+			}
+			closed := make(chan error, 1)
+			go func() { closed <- srv.Close() }()
+			select {
+			case err := <-closed:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("shutdown waited for an incomplete handshake")
+			}
+			probe, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+			if err != nil {
+				t.Fatalf("cannot reuse port: %v", err)
+			}
+			probe.Close()
+		})
 	}
 }
 

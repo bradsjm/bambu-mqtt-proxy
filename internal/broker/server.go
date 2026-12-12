@@ -91,7 +91,7 @@ func New(cfg *config.Config, table *routing.Table, links Sender, inject *Injecto
 				MinVersion:   tls.VersionTLS12,
 			}
 		}
-		if err := srv.AddListener(listeners.NewTCP(lc)); err != nil {
+		if err := srv.AddListener(&listener{cfg: lc}); err != nil {
 			return fail(fmt.Errorf("add listener %d: %w", i, err))
 		}
 	}
