@@ -392,7 +392,10 @@ func (w *worker) check(parent context.Context, homing bool) {
 		return
 	}
 	decision := classify(result, w.s.settings.StopConfidence, w.s.settings.MinClarity)
-	w.setStatusWithReasonPass(decision, &result, "", homing)
+	// A stop verdict is published together with its command outcome.
+	if decision != "would_stop" {
+		w.setStatusWithReasonPass(decision, &result, "", homing)
+	}
 	switch decision {
 	case "inconclusive":
 		w.s.activity.Record(w.printer.Serial, "platecheck_skipped", activity.Info, checkName(homing)+" skipped, image not clear enough, continuing print")
@@ -418,29 +421,35 @@ func (w *worker) check(parent context.Context, homing bool) {
 			w.logStartupOutcome(operation, pass, "error", reason, nil, state, layer, hasLayer, chamberLightSent, captured, time.Since(started).Milliseconds())
 			return
 		}
-		w.stopSent = true
-		w.pending = &pendingCommand{layer: layer, prepare: state == "PREPARE"}
-		w.sendStop(ctx, operation, decision, &result, state, layer, hasLayer)
+		w.sendStop(parent, operation, homing, &result, state, layer, hasLayer)
 		w.logStartupOutcome(operation, pass, decision, "", &result, state, layer, hasLayer, chamberLightSent, captured, time.Since(started).Milliseconds())
 	}
 }
 
-// sendStop sends one command without report waits.
-func (w *worker) sendStop(ctx context.Context, operation uint64, decision string, result *Result, state string, layer int, hasLayer bool) {
-	if ctx.Err() != nil {
-		return
-	}
+// sendStop dispatches immediately after the caller's last eligibility check.
+// The job context, not the inference deadline, owns the publish outcome.
+func (w *worker) sendStop(ctx context.Context, operation uint64, homing bool, result *Result, state string, layer int, hasLayer bool) {
+	// Only an attempted stop can arm a retry on the transition to RUNNING.
 	err := w.s.commands.Stop(w.printer.Serial)
-	// A job change invalidates the display state, not the command history.
-	if ctx.Err() != context.Canceled {
-		w.setStatusKeepingScores("stop_requested")
+	// A resend has no new vision result and cannot cause another retry.
+	prepare := result != nil && state == "PREPARE"
+	if ctx.Err() == nil {
+		w.stopSent = true
+		w.pending = &pendingCommand{layer: layer, prepare: prepare}
+		// Publish the status and scores together, retaining scores on a resend.
+		status := "stop_requested"
+		if err != nil {
+			status = "stop_failed"
+		}
+		if result != nil {
+			w.setStatusWithReasonPass(status, result, "", homing)
+		} else {
+			w.setStatusKeepingScores(status)
+		}
 	}
 	w.s.activity.Record(w.printer.Serial, "platecheck_stop_requested", activity.Warning, "Plate looks occupied, stopping print")
-	pendingLayer, pendingPrepare := 0, false
-	if w.pending != nil {
-		pendingLayer, pendingPrepare = w.pending.layer, w.pending.prepare
-	}
-	attrs := []any{"serial", w.printer.Serial, "operation", operation, "decision", decision, "error", err != nil, "pending_layer", pendingLayer, "pending_prepare", pendingPrepare}
+	// Log the attempted command even when the job changed during the publish.
+	attrs := []any{"serial", w.printer.Serial, "operation", operation, "decision", "would_stop", "error", err != nil, "pending_layer", layer, "pending_prepare", prepare}
 	if result != nil {
 		attrs = append(attrs, "p_clear", result.PClear, "p_occupied", result.POccupied, "p_assessable", result.PAssessable)
 	}
@@ -450,9 +459,6 @@ func (w *worker) sendStop(ctx context.Context, operation uint64, decision string
 	}
 	w.s.log.Debug("Plate-check stop command sent", attrs...)
 	if err != nil {
-		if ctx.Err() != context.Canceled {
-			w.setStatusKeepingScores("stop_failed")
-		}
 		w.s.activity.Record(w.printer.Serial, "platecheck_stop_failed", activity.Error, "Plate-check stop command failed, check the printer")
 	}
 }
@@ -472,13 +478,15 @@ func (w *worker) resolve(ctx context.Context, e printer.Event) {
 			w.s.log.Debug("Plate-check stop resolved", "serial", e.Serial, "outcome", "stopped", "gcode_state", state, "prev_gcode_state", prev)
 		} else {
 			if p.prepare && prev == "PREPARE" && state == "RUNNING" {
-				p.prepare = false
+				// Resolve the current layer before checking the job is still active.
 				doc, _, _ := w.s.state.Get(w.printer.Serial)
-				p.layer, _ = doc.Layer()
 				resendLayer, resendHasLayer := doc.Layer()
 				resendState, _ := doc.GcodeState()
-				w.sendStop(ctx, 0, "would_stop", nil, resendState, resendLayer, resendHasLayer)
-				w.s.log.Debug("Plate-check stop resolved", "serial", e.Serial, "outcome", "resent", "gcode_state", state, "prev_gcode_state", prev, "pending_layer", p.layer)
+				if ctx.Err() != nil {
+					return
+				}
+				w.sendStop(ctx, 0, false, nil, resendState, resendLayer, resendHasLayer)
+				w.s.log.Debug("Plate-check stop resolved", "serial", e.Serial, "outcome", "resent", "gcode_state", state, "prev_gcode_state", prev, "pending_layer", resendLayer)
 			} else if state == "RUNNING" && ok && layer > p.layer {
 				w.setStatusKeepingScores("stop_unconfirmed")
 				w.s.activity.Record(w.printer.Serial, "platecheck_stop_unconfirmed", activity.Error, "Plate-check stop not confirmed, check the printer")

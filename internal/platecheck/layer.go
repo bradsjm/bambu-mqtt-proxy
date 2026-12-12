@@ -133,16 +133,14 @@ func (w *worker) checkLayer(parent context.Context, retry bool) {
 			w.logLayerOutcome(operation, "error", reason, nil, state, layer, hasLayer, captured, time.Since(started).Milliseconds())
 			return
 		}
-		w.setLayerStatus(decision, "", &result)
-		issues := layerIssues(result, w.s.settings.FirstLayer.PauseConfidence, false)
-		if ctx.Err() != nil {
-			return
-		}
+		// Dispatch directly after the last guard. Publish only an attempted pause.
 		pauseErr := w.s.commands.Pause(w.printer.Serial)
+		// Format the scores after dispatch so the deadline cannot expire during formatting.
+		issues := layerIssues(result, w.s.settings.FirstLayer.PauseConfidence, false)
 		// Keep the publish outcome in activity even if this job just ended.
 		if pauseErr != nil {
 			if parent.Err() == nil {
-				w.setLayerPause("failed")
+				w.setLayerStatus(decision, "failed", &result)
 			}
 			w.layerEvent("platecheck_layer1_pause_failed", activity.Error, "First-layer pause command failed: "+issues+", check the printer", operation)
 			w.logLayerPause(operation, &result, state, layer, hasLayer, true, 0)
@@ -151,7 +149,7 @@ func (w *worker) checkLayer(parent context.Context, retry bool) {
 		}
 		if parent.Err() == nil {
 			w.layerPending = &pendingCommand{layer: layer}
-			w.setLayerPause("pending")
+			w.setLayerStatus(decision, "pending", &result)
 		}
 		w.layerEvent("platecheck_layer1_pause_sent", activity.Error, "Possible first-layer failure: "+issues+", pause sent", operation)
 		w.logLayerPause(operation, &result, state, layer, hasLayer, false, layer)

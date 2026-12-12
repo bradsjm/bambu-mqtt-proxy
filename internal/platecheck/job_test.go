@@ -2,12 +2,15 @@
 // A delayed response or repeated crossing must not stop or pause another print.
 // Normal outcome tests do not replace jobs during inference or publishing,
 // which can also hide the activity for a command already dispatched.
+// Final verdicts alone cannot detect a timeout that arms an unsent stop
+// or advertises a pause before dispatch.
 package platecheck
 
 import (
 	"context"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"bambu-mqtt-proxy/internal/printer"
 )
@@ -71,6 +74,10 @@ func TestJobReplacementDuringCommand(t *testing.T) {
 		t.Run(tc.kind, func(t *testing.T) {
 			f := newFixture(t, "IDLE")
 			replace := func() {
+				// Local commands have not yet returned a publish outcome.
+				if f.commands.stops > 0 && f.status() != "checking" || f.commands.pauses > 0 && f.layer().State != "checking" {
+					t.Errorf("verdict published before dispatch completed: %s, %s", f.status(), f.layer().State)
+				}
 				f.state.subscribe(printer.Event{Serial: "01S1", NewJob: true, Cur: reportDoc("PREPARE", 0, 0)})
 			}
 			if tc.kind == "platecheck_stop_requested" || tc.kind == "platecheck_stop_failed" {
@@ -85,6 +92,40 @@ func TestJobReplacementDuringCommand(t *testing.T) {
 			if f.countEvents(tc.kind) != 1 {
 				t.Fatalf("activity = %+v", f.activity.Recent("01S1"))
 			}
+		})
+	}
+}
+
+func TestPlateCommandDeadline(t *testing.T) {
+	for _, phase := range []string{"startup", "layer"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t, "IDLE")
+				var check context.Context
+				f.s.frames = frameFunc(func(ctx context.Context, _ string, after time.Time) (Frame, error) {
+					check = ctx
+					return Frame{Captured: after.Add(time.Millisecond)}, nil
+				})
+				// Return a severe verdict just as the check expires.
+				expire := func() { <-check.Done() }
+				if phase == "startup" {
+					f.client.hook = expire
+					f.event("PREPARE", 0, 0, "print_preparing")
+					f.event("RUNNING", 0, 0, "print_started")
+					v := f.s.moduleState("01S1").(ModuleState)
+					if v.State != "error" || v.Reason != "timeout" || f.commands.count() != 0 || f.countEvents("platecheck_failed") != 1 {
+						t.Fatalf("startup = %+v, stops = %d", v, f.commands.count())
+					}
+				} else {
+					f.client.layerHook = expire
+					f.client.layerResult = LayerResult{PAssessable: .9, PTangled: .9}
+					f.event("RUNNING", 1, 0)
+					f.event("RUNNING", 2, 0, "first_layer_complete")
+					if v := f.layer(); v.State != "error" || v.Reason != "timeout" || v.Pause != "" || f.commands.pauses != 0 || f.countEvents("platecheck_layer1_skipped") != 1 {
+						t.Fatalf("layer = %+v, pauses = %d", v, f.commands.pauses)
+					}
+				}
+			})
 		})
 	}
 }
