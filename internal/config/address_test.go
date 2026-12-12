@@ -1,3 +1,5 @@
+// Printer addresses and serials must identify usable MQTT destinations.
+// Defaulting alone can hide malformed ports or allow a wildcard subscription.
 package config
 
 import "testing"
@@ -50,6 +52,51 @@ func TestHostOnly(t *testing.T) {
 	for _, in := range rejected {
 		if _, err := HostOnly(in); err == nil {
 			t.Errorf("HostOnly(%q) accepted, want rejection", in)
+		}
+	}
+}
+
+func TestRejectUnusablePrinterRoutes(t *testing.T) {
+	for _, address := range []string{"h:x", "h:0", "h:+80", "h:65536", "tcp://host", "h:1:2", "user@host", "host\n", "[::1"} {
+		cfg := Config{Printers: []Printer{{Serial: "P", Address: address, Password: "p"}}}
+		cfg.ApplyDefaults()
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("accepted invalid address %q", address)
+		}
+	}
+	for _, serial := range []string{"#", "A/B", "+", "a\x00b"} {
+		cfg := Config{Printers: []Printer{{Serial: serial, Address: "h", Password: "p"}}}
+		cfg.ApplyDefaults()
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("accepted invalid serial %q", serial)
+		}
+	}
+}
+
+func TestListenerConflictsAfterOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		ports []Listener
+		http  string
+		valid bool
+	}{
+		{[]Listener{{Port: 8883}, {Port: 8883, TLS: true}}, "8080", false},
+		{[]Listener{{Port: 6000}}, "8080", false},
+		{[]Listener{{Port: 1883}}, "6000", false},
+		{[]Listener{{Port: 1883}}, "1883", false},
+		{[]Listener{{Port: 8080}}, "9090", true},
+	} {
+		t.Setenv(EnvHTTPPort, tc.http)
+		cfg := Config{Listen: tc.ports, Printers: []Printer{{Serial: "S", Address: "[::1]", Password: "p"}}}
+		if err := cfg.ApplyEnv(); err != nil {
+			t.Fatal(err)
+		}
+		cfg.ApplyDefaults()
+		err := cfg.Validate()
+		if err == nil {
+			err = cfg.ValidateEffective()
+		}
+		if (err == nil) != tc.valid {
+			t.Errorf("listeners %v, HTTP %s: valid=%t, want %t: %v", tc.ports, tc.http, err == nil, tc.valid, err)
 		}
 	}
 }

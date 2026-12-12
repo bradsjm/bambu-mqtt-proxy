@@ -1,3 +1,6 @@
+// A save must validate the complete document before replacing the file.
+// A valid JSON prefix can otherwise hide an oversized or malformed request,
+// which the existing invalid-setting and bind-error cases do not exercise.
 package configui
 
 import (
@@ -206,6 +209,43 @@ func TestStoredCodeIsNotSentToANewAddress(t *testing.T) {
 	v.Printers[0].Address = "192.168.1.42:8883"
 	if code, _ := put(t, srv, v); code != http.StatusUnprocessableEntity {
 		t.Fatalf("new printer without code = %d, want 422", code)
+	}
+}
+
+func TestIncompleteOrTrailingSettingsDoNotReplaceFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	writeConfig(t, path)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, srv := serve(t, path)
+	v := get(t, srv).Config
+	v.Printers = []PrinterView{}
+	body, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string]string{
+		"null": "null", "missing printers": "{}",
+		"second object": string(body) + " {}",
+		"oversized":     string(body) + strings.Repeat(" ", 1<<20),
+	} {
+		req := httptest.NewRequest(http.MethodPut, "/config/api", strings.NewReader(raw))
+		resp := httptest.NewRecorder()
+		store.handlePut(resp, req)
+		if resp.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, resp.Code)
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("invalid save changed the file: %v", err)
+	}
+	select {
+	case <-store.Saved():
+		t.Fatal("invalid save requested a restart")
+	default:
 	}
 }
 

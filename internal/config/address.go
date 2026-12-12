@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -19,7 +20,10 @@ func WithDefaultPrinterPort(addr string) string {
 	if _, _, err := net.SplitHostPort(addr); err == nil {
 		return addr
 	}
-	return net.JoinHostPort(strings.Trim(addr, "[]"), DefaultPrinterPort)
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") && net.ParseIP(addr[1:len(addr)-1]) != nil {
+		addr = addr[1 : len(addr)-1]
+	}
+	return net.JoinHostPort(addr, DefaultPrinterPort)
 }
 
 // errAddressForm is the one rejection message of HostOnly. Address values
@@ -33,8 +37,15 @@ func HostOnly(value string) (string, error) {
 	if value == "" || strings.ContainsAny(value, "/?#@ \t") {
 		return "", errAddressForm
 	}
+	if ip := net.ParseIP(value); ip != nil && strings.Contains(value, ":") {
+		return "[" + value + "]", nil
+	}
+	// MQTT and web clients parse the authority as a URL before dialing.
+	if _, err := url.Parse("tcp://" + value); err != nil {
+		return "", errAddressForm
+	}
 	if host, port, err := net.SplitHostPort(value); err == nil {
-		if host == "" {
+		if host == "" || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
 			return "", errAddressForm
 		}
 		n, perr := strconv.Atoi(port)
@@ -42,9 +53,6 @@ func HostOnly(value string) (string, error) {
 			return "", errAddressForm
 		}
 		return value, nil
-	}
-	if ip := net.ParseIP(value); ip != nil && strings.Contains(value, ":") {
-		return "[" + value + "]", nil
 	}
 	if strings.ContainsAny(value, ":[]") {
 		return "", errAddressForm

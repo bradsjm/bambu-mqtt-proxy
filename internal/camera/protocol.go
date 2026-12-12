@@ -23,7 +23,7 @@ import (
 // Camera protocol framing constants.
 const (
 	// Port is the chamber image camera port on P1 and A1 series printers.
-	Port = 6000
+	Port = config.RawCameraPort
 	// cameraAuthMagic and cameraAuthCommand open every authentication
 	// payload.
 	cameraAuthMagic   = 0x40

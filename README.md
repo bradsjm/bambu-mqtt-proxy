@@ -213,7 +213,7 @@ MCP endpoints (unless disabled) are served.
 
 | Endpoint | Purpose |
 |---|---|
-| `/` | Redirects to `/config` in setup mode, otherwise to `/camwall` |
+| `/` | Redirects to `/config` in setup mode or when cameras are off, otherwise to `/camwall` |
 | `/livez`, `/readyz` | `200 ok` once serving (printer state deliberately excluded — clients stay connected while printers recover) |
 | `/status` | JSON: `{"status":"ok","upstreams":{"<serial>":true\|false}}`, plus `detection` and `platecheck` sections when those modules run |
 | `POST /platecheck/snapshots` | Plate-check dry run used by the `/config` page: checks one fresh snapshot per online, camera-capable printer in parallel and streams the exact images and scores as NDJSON (`start`, one `result` per printer, `done`). Offline printers are skipped. Sends no printer command. Covers the startup check only, not the first-layer phase. Mounted when cameras are on |

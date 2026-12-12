@@ -39,6 +39,9 @@ const (
 // does not configure a listener.
 const defaultListenPort = 8883
 
+// RawCameraPort is reserved for the printer-compatible camera listener.
+const RawCameraPort = 6000
+
 // Listener describes one downstream MQTT listener.
 type Listener struct {
 	Port     int    `yaml:"port"`
@@ -357,12 +360,18 @@ func (c *Config) Validate() error {
 		if p.Serial == "" {
 			return fmt.Errorf("printers[%d]: serial is required", i)
 		}
+		if strings.ContainsAny(p.Serial, "/+#\x00") {
+			return fmt.Errorf("printers[%d]: the serial must be one MQTT topic level without wildcards or NUL", i)
+		}
 		if seen[p.Serial] {
 			return fmt.Errorf("printers[%d]: duplicate serial %q", i, p.Serial)
 		}
 		seen[p.Serial] = true
 		if p.Address == "" {
 			return fmt.Errorf("printers[%d] (%s): address is required", i, p.Serial)
+		}
+		if _, err := HostOnly(p.Address); err != nil {
+			return fmt.Errorf("printers[%d] (%s): address %w", i, p.Serial, err)
 		}
 		if p.Password == "" {
 			return fmt.Errorf("printers[%d] (%s): password (LAN access code) is required", i, p.Serial)

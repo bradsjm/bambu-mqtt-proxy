@@ -1,3 +1,5 @@
+// Startup must distinguish a missing file from a read error and route to a
+// mounted page. A working status endpoint alone does not prove either.
 package main
 
 import (
@@ -35,6 +37,21 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestResolveConfigMissingAndInaccessible(t *testing.T) {
+	t.Setenv(config.EnvHTTPPort, "")
+	t.Setenv(config.EnvLogLevel, "")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if cfg, err := resolveConfig(path); err != nil || cfg == nil || len(cfg.Printers) != 0 {
+		t.Fatalf("missing config did not start setup: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := resolveConfig(filepath.Join(path, "nested")); err == nil || cfg != nil {
+		t.Fatalf("non-directory parent started setup: %v", err)
+	}
+}
+
 // TestNoKeyStartupStatus starts the real run() in a subprocess with a YAML
 // configuration file, no detection key, and one unreachable printer, then
 // requires /status to serve without the detection field and the process to
@@ -67,6 +84,11 @@ camera:
 	if !probeOK(url + "/status") {
 		c.stop(t)
 		t.Fatalf("/status failed while /livez served; child output:\n%s", c.out.String())
+	}
+
+	if !probeOK(url + "/") {
+		c.stop(t)
+		t.Fatal("root did not lead to a working page with cameras disabled")
 	}
 
 	var payload struct {

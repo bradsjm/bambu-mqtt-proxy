@@ -84,8 +84,25 @@ func (c *Config) SetSection(key string, v any) {
 	c.Sections[key] = node
 }
 
-// ValidateEffective checks module requirements on the effective configuration.
+// ValidateEffective checks listener and module requirements after overrides.
 func (c *Config) ValidateEffective() error {
+	// Setup mode binds only HTTP. Check port conflicts when starting the proxy.
+	if len(c.Printers) > 0 {
+		// All services listen on all interfaces, including TLS listeners.
+		ports := map[int]string{c.HTTP.Port: "HTTP"}
+		if c.CameraEnabled() {
+			if c.HTTP.Port == RawCameraPort {
+				return fmt.Errorf("HTTP and the camera listener both use port %d; choose another HTTP port", RawCameraPort)
+			}
+			ports[RawCameraPort] = "the camera listener"
+		}
+		for i, listener := range c.Listen {
+			if owner, used := ports[listener.Port]; used {
+				return fmt.Errorf("listen[%d] and %s both use port %d; choose another MQTT port", i, owner, listener.Port)
+			}
+			ports[listener.Port] = fmt.Sprintf("listen[%d]", i)
+		}
+	}
 	for _, s := range sections {
 		if s.Validate != nil {
 			if err := s.Validate(c); err != nil {

@@ -389,13 +389,16 @@ func serve(sigCtx context.Context, cfg *config.Config, logger *slog.Logger, stor
 		mcpsrv.Register(httpSrv.Mux())
 		logger.Info("mcp endpoint serving", "path", "/mcp")
 	}
+	// Route the home page to a service mounted in this configuration.
+	home := "/config"
 	if cfg.CameraEnabled() {
+		home = "/camwall"
 		camera.Register(httpSrv.Mux(), cameras)
 		renderer.RegisterStatus(httpSrv.Mux())
 		logger.Info("camera endpoints and camera wall serving", "port", cfg.HTTP.Port)
 	}
 	module.Mount(httpSrv.Mux(), mods)
-	httpSrv.Mux().Handle("GET /{$}", http.RedirectHandler("/camwall", http.StatusFound))
+	httpSrv.Mux().Handle("GET /{$}", http.RedirectHandler(home, http.StatusFound))
 	if err := httpSrv.Start(); err != nil {
 		return false, fmt.Errorf("http server: %w", err)
 	}
@@ -437,11 +440,12 @@ func waitStop(sigCtx context.Context, store *configui.Store) bool {
 // a configuration that fails validation is returned with its error so the
 // caller can serve /config.
 func resolveConfig(configPath string) (*config.Config, error) {
-	cfg := &config.Config{}
-	if _, err := os.Stat(configPath); err == nil {
-		if cfg, err = config.Load(configPath); err != nil {
-			return nil, err
-		}
+	// Only a missing file represents a first run.
+	cfg, err := config.Load(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		cfg = &config.Config{}
+	} else if err != nil {
+		return nil, err
 	}
 	envErr := cfg.ApplyEnv()
 	cfg.ApplyDefaults()

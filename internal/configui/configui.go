@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -210,11 +211,27 @@ func (s *Store) handleGet(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"config": toView(cfg), "meta": m})
 }
 
-func (s *Store) handlePut(w http.ResponseWriter, r *http.Request) {
-	var members map[string]json.RawMessage
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err := dec.Decode(&members); err != nil {
+// decodeRequest accepts one complete JSON value within the request limit.
+func decodeRequest(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	// Require EOF so that trailing data cannot bypass the size limit.
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
 		writeError(w, http.StatusBadRequest, "The settings could not be read: "+err.Error())
+		return false
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "The request contains extra data. Send one JSON object within the size limit.")
+		return false
+	}
+	return true
+}
+
+// handlePut validates a complete draft before replacing the file.
+func (s *Store) handlePut(w http.ResponseWriter, r *http.Request) {
+	// Separate module settings from the core fields for strict decoding.
+	var members map[string]json.RawMessage
+	if !decodeRequest(w, r, 1<<20, &members) {
 		return
 	}
 	submitted := make(map[string]json.RawMessage)
@@ -228,10 +245,16 @@ func (s *Store) handlePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in View
-	dec = json.NewDecoder(bytes.NewReader(core))
+	// Reject fields not owned by the core or a registered module.
+	dec := json.NewDecoder(bytes.NewReader(core))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
 		writeError(w, http.StatusBadRequest, "The settings could not be read: "+err.Error())
+		return
+	}
+
+	if in.Printers == nil {
+		writeError(w, http.StatusBadRequest, "Missing printer list. Send an empty list to remove all printers.")
 		return
 	}
 
@@ -305,10 +328,7 @@ func (s *Store) handlePut(w http.ResponseWriter, r *http.Request) {
 // the test stays optional: saving and adding work exactly as before.
 func (s *Store) handlePrinterTest(w http.ResponseWriter, r *http.Request) {
 	var in PrinterView
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "The settings could not be read: "+err.Error())
+	if !decodeRequest(w, r, 16<<10, &in) {
 		return
 	}
 	p := config.Printer{
@@ -330,24 +350,9 @@ func (s *Store) handlePrinterTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "Enter the printer's IP address or host name, for example 192.168.1.42.")
 		return
 	}
-	if strings.Contains(p.Address, "://") {
-		writeError(w, http.StatusUnprocessableEntity, "Enter the address without a scheme, for example 192.168.1.42.")
-		return
-	}
-	// URL delimiters never belong in a host:port. Without this check a
-	// userinfo or path fragment would reach the dialer or a URL parser and
-	// send the test somewhere the user did not type.
-	if strings.ContainsAny(p.Address, "/?#@") {
-		writeError(w, http.StatusUnprocessableEntity, "Enter the address as a host name or IP address with an optional port, for example 192.168.1.42 or 192.168.1.42:1883.")
-		return
-	}
-	// The page accepts a bare host, so the address is normalized to use the
-	// printer's fixed MQTT TLS port before the digit checks below.
+	// Probe the same normalized destination that startup validates.
 	p.Address = config.WithDefaultPrinterPort(p.Address)
-	// The port must be explicit and numeric: paho would otherwise dial the
-	// plain-MQTT default port 1883, which no Bambu printer serves.
-	host, port, err := net.SplitHostPort(p.Address)
-	if n, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || n < 1 || n > 65535 {
+	if _, err := config.HostOnly(p.Address); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "Enter the address as a host name or IP address with an optional port, for example 192.168.1.42 or 192.168.1.42:1883.")
 		return
 	}
@@ -390,9 +395,7 @@ func (s *Store) handlePrinterTest(w http.ResponseWriter, r *http.Request) {
 
 func (s *Store) handleSectionTest(w http.ResponseWriter, r *http.Request, section config.Section) {
 	var submitted json.RawMessage
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-	if err := dec.Decode(&submitted); err != nil {
-		writeError(w, http.StatusBadRequest, "The settings could not be read: "+err.Error())
+	if !decodeRequest(w, r, 16<<10, &submitted) {
 		return
 	}
 	stored := func() (*config.Config, error) {
