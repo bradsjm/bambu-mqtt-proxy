@@ -36,7 +36,8 @@ func tlsDial(ctx context.Context, deadline time.Time, cfg *tls.Config) func(stri
 
 // fetch retrieves the first available candidate archive over protected FTPS.
 func fetch(ctx context.Context, p config.Printer, k jobKey) (Result, error) {
-	host, _, err := net.SplitHostPort(p.Address)
+	// Dial the same interface as the printer MQTT link.
+	host, err := p.DialHost()
 	if err != nil {
 		return Result{}, err
 	}

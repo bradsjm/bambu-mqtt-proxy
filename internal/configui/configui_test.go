@@ -1,6 +1,8 @@
 // A save must validate the complete document before replacing the file.
 // A valid JSON prefix can otherwise hide an oversized or malformed request,
 // which the existing invalid-setting and bind-error cases do not exercise.
+// The saved port alone cannot prevent listener suggestions from conflicting
+// with an HTTP override.
 package configui
 
 import (
@@ -593,7 +595,8 @@ func TestDetectionEnableWithoutKeyIsRejected(t *testing.T) {
 func TestMetaEnvOverridesKeptVariables(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.yaml")
 	writeConfig(t, path)
-	_, srv := serve(t, path)
+	store, srv := serve(t, path)
+	store.SetHTTPPort(9090)
 
 	got := get(t, srv).Meta.EnvOverrides
 	for _, field := range []string{"http_port", "log_level"} {
@@ -603,7 +606,11 @@ func TestMetaEnvOverridesKeptVariables(t *testing.T) {
 	}
 	t.Setenv(config.EnvHTTPPort, "9090")
 	t.Setenv(config.EnvLogLevel, "debug")
-	got = get(t, srv).Meta.EnvOverrides
+	metadata := get(t, srv).Meta
+	if metadata.ActiveHTTPPort != 9090 {
+		t.Fatalf("active port = %d", metadata.ActiveHTTPPort)
+	}
+	got = metadata.EnvOverrides
 	if got["http_port"] != config.EnvHTTPPort {
 		t.Fatalf("http_port override listed as %q, want %s", got["http_port"], config.EnvHTTPPort)
 	}

@@ -326,7 +326,11 @@ func (r *StatusRenderer) handleControl(w http.ResponseWriter, req *http.Request)
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Send one JSON object with an action (maximum %d bytes).", controlMaxBody))
 		return
 	}
-	// Send the command only after validating the complete body.
+	// A superseding Stop may have canceled an earlier request in transit.
+	// Once Do starts, an already published command cannot be recalled.
+	if req.Context().Err() != nil {
+		return
+	}
 	res, err := r.printer.Do(req.PathValue("serial"), "camera wall", *in)
 	if err != nil {
 		var code int

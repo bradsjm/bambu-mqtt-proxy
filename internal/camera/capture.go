@@ -518,7 +518,8 @@ func rtspsURL(printer config.Printer) (string, error) {
 }
 
 func rtspsAddress(printer config.Printer) (string, error) {
-	host, _, err := net.SplitHostPort(printer.Address)
+	// Use the interface name from the decoded MQTT authority.
+	host, err := printer.DialHost()
 	if err != nil || strings.TrimSpace(host) == "" {
 		return "", fmt.Errorf("invalid printer address")
 	}

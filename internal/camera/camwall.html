@@ -2615,9 +2615,14 @@ function scheduleLiveRetry(t) {
     t.r.img.src = `/camera/${encodeURIComponent(t.serial)}/stream?retry=${Date.now()}`;
   }, t.liveBackoff);
 }
+// Serialize snapshots on HTTP/1 so four streams leave one connection for controls.
+const snapshotQueue = new Set();
+// The first queued tile holds the HTTP/1 slot until its fetch settles.
+let snapshotBusy = false;
 // stopFeed releases the tile's camera connection and cancels its stream retry.
 function stopFeed(t) {
   clearLiveRetry(t);
+  snapshotQueue.delete(t);
   t.snap.ctrl?.abort();
   t.snap.ctrl = null;
   t.snap.pending = false;
@@ -2645,11 +2650,31 @@ function setFeed(t, mode) {
   }
   return true;
 }
-// fetchSnapshot loads one still frame, aborting after 10 s through the existing error path.
-async function fetchSnapshot(t) {
+// Queue at most one refresh per tile and serve waiting tiles in order.
+function fetchSnapshot(t) {
   if (t.snap.pending) return;
+  t.snap.pending = true;
+  if (multiplexed) return loadSnapshot(t);
+  snapshotQueue.add(t);
+  drainSnapshots();
+}
+// Reserve the next slot only after the previous response has finished or aborted.
+async function drainSnapshots() {
+  if (snapshotBusy) return;
+  snapshotBusy = true;
+  try {
+    // Deleting an off-screen tile removes it from this live iterator.
+    for (const t of snapshotQueue) {
+      snapshotQueue.delete(t);
+      await loadSnapshot(t);
+    }
+  } finally { snapshotBusy = false; }
+}
+// Load one still frame with a fresh deadline when its turn starts.
+async function loadSnapshot(t) {
+  // Cancel only this tile's request when its feed changes.
   const ctrl = new AbortController();
-  Object.assign(t.snap, { ctrl, pending: true, requested: Date.now() });
+  Object.assign(t.snap, { ctrl, requested: Date.now() });
   try {
     const res = await fetch(`/camera/${encodeURIComponent(t.serial)}/snapshot`, { cache: "no-store", signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(10000)]) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2734,7 +2759,10 @@ async function toggleDetection(t) {
 // An emergency stop supersedes pending commands without waiting for their responses.
 async function sendControl(t, body) {
   if (!body.action || (t.ctlPending && (body.action !== "stop" || t.ctlPending.action === "stop"))) return;
-  t.ctlPending = body;
+  t.ctlPending?.ctrl.abort();
+  // The fetch can be canceled only until the server dispatches the command.
+  const ctrl = new AbortController();
+  t.ctlPending = { action: body.action, ctrl };
   t.ctlError = "";
   renderTile(t);
   // Keep this result local until we know it still belongs to the active request.
@@ -2742,7 +2770,7 @@ async function sendControl(t, body) {
   try {
     const res = await fetch("/control/" + encodeURIComponent(t.serial), {
       method: "POST",
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(10000)]),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -2756,7 +2784,7 @@ async function sendControl(t, body) {
   } catch (err) {
     message = err.name === "TimeoutError" ? "No response after 10 s. Check the printer before retrying." : "Connection lost. Check the printer before retrying.";
   }
-  if (t.ctlPending !== body) return;
+  if (t.ctlPending?.ctrl !== ctrl) return;
   t.ctlError = message;
   const what = body.action === "light" ? `chamber light ${body.on ? "on" : "off"}`
     : body.action === "speed" ? `speed ${body.profile}` : body.action;

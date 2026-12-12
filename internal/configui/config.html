@@ -1490,7 +1490,7 @@ $("#listeners").addEventListener("click", e => {
 $("#add-listener").addEventListener("click", () => {
   // Suggest the next free plain MQTT port without duplicating a listener.
   const used = new Set(cfg.listen.map(l => l.port));
-  used.add(cfg.http_port);
+  used.add(meta.env_overrides.http_port ? meta.active_http_port : cfg.http_port);
   if (cfg.camera_enabled) used.add(6000);
   // Start with the standard plain MQTT port.
   let port = 1883;

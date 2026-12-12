@@ -61,7 +61,8 @@ func validAuthHeader(payload []byte) bool {
 // host. The chamber image camera always serves on port 6000 regardless of
 // the MQTT endpoint's port (which may be a nonstandard relay port).
 func cameraAddress(printer config.Printer) (string, error) {
-	host, _, err := net.SplitHostPort(printer.Address)
+	// Use the interface name from the decoded MQTT authority.
+	host, err := printer.DialHost()
 	if err != nil {
 		return "", fmt.Errorf("printer address %q: %w", printer.Address, err)
 	}

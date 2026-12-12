@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -20,10 +21,26 @@ func WithDefaultPrinterPort(addr string) string {
 	if _, _, err := net.SplitHostPort(addr); err == nil {
 		return addr
 	}
-	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") && net.ParseIP(addr[1:len(addr)-1]) != nil {
-		addr = addr[1 : len(addr)-1]
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+		// Keep an escaped IPv6 zone intact until the transport parses the URL.
+		if ip, err := netip.ParseAddr(addr[1 : len(addr)-1]); err == nil && ip.Is6() {
+			addr = addr[1 : len(addr)-1]
+		}
 	}
 	return net.JoinHostPort(addr, DefaultPrinterPort)
+}
+
+// DialHost returns the host for raw camera and FTPS connections. URL-based
+// clients already decode the IPv6 zone separator when parsing the authority.
+func (p Printer) DialHost() (string, error) {
+	// Decode the authority exactly once, as the MQTT client does.
+	u, err := url.Parse("tcp://" + p.Address)
+	if err != nil {
+		return "", errAddressForm
+	}
+	// The MQTT port is not used by either transport.
+	host, _, err := net.SplitHostPort(u.Host)
+	return host, err
 }
 
 // errAddressForm is the one rejection message of HostOnly. Address values
@@ -41,11 +58,21 @@ func HostOnly(value string) (string, error) {
 		return "[" + value + "]", nil
 	}
 	// MQTT and web clients parse the authority as a URL before dialing.
-	if _, err := url.Parse("tcp://" + value); err != nil {
+	u, err := url.Parse("tcp://" + value)
+	if err != nil {
 		return "", errAddressForm
 	}
+	if strings.HasPrefix(value, "[") {
+		// A bracketed host must be a valid IPv6 address, optionally with a zone.
+		if ip, err := netip.ParseAddr(u.Hostname()); err != nil || !ip.Is6() {
+			return "", errAddressForm
+		}
+		if strings.HasSuffix(value, "]") {
+			return value, nil
+		}
+	}
 	if host, port, err := net.SplitHostPort(value); err == nil {
-		if host == "" || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
+		if host == "" {
 			return "", errAddressForm
 		}
 		n, perr := strconv.Atoi(port)

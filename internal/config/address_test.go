@@ -1,5 +1,6 @@
 // Printer addresses and serials must identify usable MQTT destinations.
 // Defaulting alone can hide malformed ports or allow a wildcard subscription.
+// Plain IPv6 tests miss the zone on a link-local URL.
 package config
 
 import "testing"
@@ -17,6 +18,7 @@ func TestWithDefaultPrinterPort(t *testing.T) {
 		{"10.0.0.1", "10.0.0.1:8883"},
 		{"fe80::1", "[fe80::1]:8883"},
 		{"[fe80::1]", "[fe80::1]:8883"},
+		{"[fe80::1%25eth0]", "[fe80::1%25eth0]:8883"},
 		{"[fe80::1]:1", "[fe80::1]:1"},
 	}
 	for _, tc := range cases {
@@ -37,6 +39,7 @@ func TestHostOnly(t *testing.T) {
 		{"10.0.0.2:81", "10.0.0.2:81"},
 		{"fe80::1", "[fe80::1]"},
 		{"[fe80::1]:80", "[fe80::1]:80"},
+		{"[fe80::1%25eth0]:80", "[fe80::1%25eth0]:80"},
 	}
 	for _, tc := range accepted {
 		got, err := HostOnly(tc.in)

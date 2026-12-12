@@ -185,6 +185,8 @@ type meta struct {
 	Started int64 `json:"started"`
 	// StartupError is why the proxy could not start with the saved file.
 	StartupError string `json:"startup_error,omitempty"`
+	// ActiveHTTPPort is the port in use after environment overrides.
+	ActiveHTTPPort int `json:"active_http_port"`
 	// EnvOverrides lists page fields a surviving environment variable
 	// (.env file) overrides. Only http_port and log_level can be overridden.
 	EnvOverrides map[string]string `json:"env_overrides"`
@@ -192,7 +194,8 @@ type meta struct {
 
 func (s *Store) handleGet(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
-	m := meta{Path: s.path, Started: s.started, StartupError: s.startupErr, EnvOverrides: envOverrides()}
+	// Keep the actual listener separate from the port configured in the file.
+	m := meta{Path: s.path, Started: s.started, StartupError: s.startupErr, ActiveHTTPPort: s.httpPort, EnvOverrides: envOverrides()}
 	s.mu.Unlock()
 
 	cfg := &config.Config{}

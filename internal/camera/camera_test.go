@@ -1,7 +1,8 @@
 // Camera HTTP tests protect what the wall displays and dispatches. A valid
 // command prefix can hide excess data even when action validation passes.
 // Multipart framing alone cannot detect stale first frames or a HEAD request
-// that starts capture and never returns.
+// that starts capture and never returns. Normal control requests do not
+// cover a cancellation before dispatch or scoped IPv6 camera dialing.
 package camera
 
 import (
@@ -680,6 +681,16 @@ func (f *fakeCommander) Light(string, bool) error {
 	return nil
 }
 
+func TestCameraIPv6Zone(t *testing.T) {
+	p := config.Printer{Address: "[fe80::1%25eth0]:8883"}
+	if got, err := cameraAddress(p); err != nil || got != "[fe80::1%eth0]:6000" {
+		t.Errorf("camera endpoint = %q, %v", got, err)
+	}
+	if got, err := rtspsAddress(p); err != nil || got != "[fe80::1%eth0]:322" {
+		t.Errorf("RTSPS endpoint = %q, %v", got, err)
+	}
+}
+
 func TestControlEndpoint(t *testing.T) {
 	printers := []config.Printer{{Serial: "S1", Name: "Shop"}}
 	state := printer.NewStore(printers)
@@ -713,6 +724,14 @@ func TestControlEndpoint(t *testing.T) {
 		if w := post(body, nil); w.Code != 400 || len(cmd.sent) != 1 {
 			t.Errorf("invalid body (length %d) = %d, sent %v", len(body), w.Code, cmd.sent)
 		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/control/S1", strings.NewReader(`{"action":"resume"}`))
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(httptest.NewRecorder(), req)
+	if len(cmd.sent) != 1 {
+		t.Fatalf("canceled resume dispatched: %v", cmd.sent)
 	}
 	if w := post(limit, nil); w.Code != 200 {
 		t.Fatalf("pause on idle = %d, want the printer to decide", w.Code)

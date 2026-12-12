@@ -279,8 +279,8 @@ Open `http://<host>:8080/camwall`.
   screen wake lock; `?maxLive=` and `?interval=` override stored stream
   settings. Browsers grant wake locks only on HTTPS or `localhost`, and over
   HTTP/1 they allow about six connections per host. The wall limits live
-  streams to four unless the browser reports HTTP/2 or HTTP/3, leaving room
-  for snapshots, status updates, and printer controls.
+  streams to four and loads one snapshot at a time, leaving a connection for
+  status updates and printer controls. HTTP/2 and HTTP/3 multiplex these requests.
 - **State source** — the wall polls `/camera/status` every second while
   visible. Liveness is the upstream MQTT connection state
   (`freshness.fresh`): a connected printer stays live through report gaps,
