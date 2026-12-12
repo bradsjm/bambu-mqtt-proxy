@@ -271,15 +271,16 @@ Open `http://<host>:8080/camwall`.
   hold live streams, up to four visible, connected printers by default. Other
   visible tiles use snapshots; background tabs and disconnected printers hold
   no camera connection.
-- **Settings** — the dialog sets the live-stream cap (1–16), snapshot refresh
+- **Settings** — the dialog sets the live-stream cap (1–4, or 1–16 on HTTP/2 or HTTP/3), snapshot refresh
   interval (2–60 s), tile size, and detail level, plus a keep-screen-awake
   option. Order, filters, and settings persist in that browser's local storage
   only; the proxy stores no wall state.
 - **URL parameters** — `?kiosk=1` hides the top bar and always requests a
   screen wake lock; `?maxLive=` and `?interval=` override stored stream
   settings. Browsers grant wake locks only on HTTPS or `localhost`, and over
-  plain HTTP they allow about six connections per host, shared by live
-  streams and snapshots.
+  HTTP/1 they allow about six connections per host. The wall limits live
+  streams to four unless the browser reports HTTP/2 or HTTP/3, leaving room
+  for snapshots, status updates, and printer controls.
 - **State source** — the wall polls `/camera/status` every second while
   visible. Liveness is the upstream MQTT connection state
   (`freshness.fresh`): a connected printer stays live through report gaps,

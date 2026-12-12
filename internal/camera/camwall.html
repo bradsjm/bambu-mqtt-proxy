@@ -637,7 +637,7 @@ legend { padding: 0; margin-bottom: .4rem; font-size: .85rem; }
     <label class="field"><span>Live streams <output id="out-live" for="set-live"></output></span>
       <input type="range" id="set-live" min="1" max="16" step="1"></label>
     <p class="hint">Focused cameras and active prints stream live first. Other visible cameras show snapshots.
-      Over plain HTTP, browsers open about six connections per server, shared by streams, snapshots, and status updates.</p>
+      <span id="stream-limit">The four-stream limit leaves connections free for status updates and printer controls.</span></p>
     <label class="field"><span>Snapshot refresh <output id="out-snap" for="set-snap"></output></span>
       <input type="range" id="set-snap" min="2" max="60" step="1"></label>
     <fieldset><legend>Tile size</legend>
@@ -747,7 +747,10 @@ legend { padding: 0; margin-bottom: .4rem; font-size: .85rem; }
 <script>
 "use strict";
 const STORE_KEY = "camwall.v2";
-const LIVE_LIMITS = [1, 16, 4];
+// Reserve HTTP/1 connections for status, snapshots and commands. HTTP/2 and HTTP/3 multiplex streams.
+const multiplexed = /^h[23]/.test(performance.getEntriesByType("navigation")[0]?.nextHopProtocol);
+// Keep the default at four even on multiplexed links.
+const LIVE_LIMITS = [1, multiplexed ? 16 : 4, 4];
 const SNAP_LIMITS = [2, 60, 8];
 const TILE_SIZES = { s: 260, m: 340, l: 460 };
 const STATES = {
@@ -825,7 +828,7 @@ function fmtFinish(min) {
 function bucket(p) {
   if (!p.connected) return "offline";
   return {
-    RUNNING: "printing", PAUSE: "paused", PREPARE: "preparing", SLICING: "preparing",
+    RUNNING: "printing", PAUSE: "paused", PAUSED: "paused", PREPARE: "preparing", SLICING: "preparing",
     FINISH: "finished", FAILED: "ended", "": "waiting",
   }[(p.print_state || "").toUpperCase()] ?? "idle";
 }
@@ -1147,7 +1150,9 @@ function createTile(p) {
     // Live retry state: pending timer id and current backoff in ms.
     liveTimer: 0, liveBackoff: 5000,
     snap: { ctrl: null, pending: false, requested: 0, at: 0, error: false },
-    detPending: false, detError: "", ctlPending: false, ctlError: "",
+    detPending: false, detError: "",
+    // Only the newest command may update the tile after an emergency stop.
+    ctlPending: null, ctlError: "",
     // Archived preview state: the metadata serialization that last built
     // the archive DOM, whether that DOM carries visible facts, and the
     // ready-image episode (key, currently assigned URL, failed URL,
@@ -1304,7 +1309,7 @@ function touchActivityAges(t, shown) {
 // loadFullActivity fetches the whole activity log for an expanded tile, one
 // request at a time; sync calls it on every poll while the list is expanded.
 async function loadFullActivity(t) {
-  if (t.actLoading) return;
+  if (t.actLoading || t.level !== 3 || t.el.hidden || !visible.has(t.serial)) return;
   t.actLoading = true;
   try {
     const res = await fetch(`/activity/${encodeURIComponent(t.serial)}`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
@@ -1333,8 +1338,8 @@ function renderActivity(t) {
   const events = t.actAll && t.actFull ? t.actFull : polled;
   // total counts every logged entry, including those the status payload left out.
   const total = Math.max(Number(t.data.activity_total) || 0, events.length);
-  // Key covers identity and urls plus the show-all toggle. Ages refresh in place on a hit.
-  const key = events.map(e => `${e.id}:${typeof e.url === "string" ? e.url : ""}`).join(",") + `:${t.actAll ? 1 : 0}`;
+  // Refresh the count and expansion button even if the newest events did not change.
+  const key = events.map(e => `${e.id}:${typeof e.url === "string" ? e.url : ""}`).join(",") + `:${total}:${t.actAll ? 1 : 0}`;
   if (key === t.activityKey) {
     // Refresh shown ages by id from current events. Returns without rebuilding.
     const ages = new Map(events.map(e => [e.id, e.age_seconds]));
@@ -2212,8 +2217,8 @@ function renderTile(t) {
   // spoken announcement when it happens) without changing the tile's
   // alert state.
   const shown = [
-    ...(t.ctlError ? [{ severity: "common", prio: -1, sevHidden: true, text: `Control failed · ${t.ctlError}` }] : []),
-    ...(t.detError ? [{ severity: "common", prio: -1, sevHidden: true, text: `AI toggle failed · ${t.detError}` }] : []),
+    ...(t.ctlError ? [{ severity: "common", prio: -1, sevHidden: true, text: `Printer control · ${t.ctlError}` }] : []),
+    ...(t.detError ? [{ severity: "common", prio: -1, sevHidden: true, text: `AI monitoring · ${t.detError}` }] : []),
     ...alerts];
   const d = detectOf(p), bd = detectBadge(d, b);
   t.el.dataset.state = b;
@@ -2333,7 +2338,7 @@ function renderTile(t) {
     // per-print off returns with the next print, the idle off holds until
     // the user turns it back on or the proxy restarts. The failure note
     // takes precedence until the next attempt.
-    r.detect.title = t.detError ? `Last toggle failed: ${t.detError}`
+    r.detect.title = t.detError ? `AI monitoring: ${t.detError}`
       : !controllable ? ""
       : d.enabled !== false
         ? d.sessionId !== ""
@@ -2386,7 +2391,7 @@ function renderTile(t) {
   const controls = Array.isArray(p.controls) ? p.controls : [];
   r.speedSeg.hidden = !controls.includes("speed") || b === "offline";
   r.speedSeg.setAttribute("aria-label", `Speed profile for ${nameOf(t)}`);
-  r.speedSeg.setAttribute("aria-busy", String(t.ctlPending === true));
+  r.speedSeg.setAttribute("aria-busy", String(!!t.ctlPending));
   const knownSpeed = SPEEDS.some(sp => sp.key === p.speed_profile);
   for (const btn of r.speedSeg.children) {
     const sp = SPEEDS.find(x => x.key === btn.dataset.profile);
@@ -2399,7 +2404,8 @@ function renderTile(t) {
   }
 
   // Printer controls: the server lists what the printer allows right now.
-  const busy = String(t.ctlPending === true);
+  // Allow Stop even when an ordinary command has not returned.
+  const busy = String(!!t.ctlPending);
   const lightOn = p.chamber_light === "on";
   r.ctlLight.hidden = !controls.includes("light");
   r.ctlLight.setAttribute("aria-pressed", String(lightOn));
@@ -2412,11 +2418,12 @@ function renderTile(t) {
   r.ctlPauseUse.setAttribute("href", pauseAction === "resume" ? "#i-play" : "#i-pause");
   r.ctlPause.setAttribute("aria-label", `${pauseAction === "resume" ? "Resume" : "Pause"} print on ${nameOf(t)}`);
   r.ctlPause.title = pauseAction === "resume" ? "Resume print" : "Pause print";
-  const stoppable = ["RUNNING", "PAUSE", "PAUSED", "PREPARE", "SLICING"].includes((p.print_state || "").toUpperCase());
-  r.ctlStop.hidden = !controls.includes("stop") || !(isActive(b) || stoppable);
+  r.ctlStop.hidden = !controls.includes("stop") || !(isActive(b) || b === "preparing");
   r.ctlStop.setAttribute("aria-label", `Emergency stop ${nameOf(t)}`);
   r.ctlStop.title = "Emergency stop · cancels the print immediately";
-  for (const btn of [r.ctlLight, r.ctlPause, r.ctlStop]) btn.setAttribute("aria-busy", busy);
+  r.ctlLight.setAttribute("aria-busy", busy);
+  r.ctlPause.setAttribute("aria-busy", busy);
+  r.ctlStop.setAttribute("aria-busy", String(t.ctlPending?.action === "stop"));
 
   // Thermal chips. Cold heaters with no target collapse into one
   // "Heaters off" chip, so an idle printer spends one row, not two.
@@ -2698,6 +2705,7 @@ async function toggleDetection(t) {
     const res = await fetch(`/detection/${encodeURIComponent(t.serial)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(10000),
       body: JSON.stringify({ enabled: enable, session_id: d.sessionId }),
     });
     if (res.ok) {
@@ -2715,42 +2723,45 @@ async function toggleDetection(t) {
       } catch {}
       t.detError = message;
     }
-  } catch {
-    t.detError = "network error";
+  } catch (err) {
+    t.detError = err.name === "TimeoutError" ? "No response after 10 s. Check the AI badge before retrying." : "Connection lost. Check the AI badge before retrying.";
   }
-  if (t.detError) announce(`${nameOf(t)}: AI toggle failed · ${t.detError}`);
+  if (t.detError) announce(`${nameOf(t)}: AI monitoring · ${t.detError}`);
   t.detPending = false;
   renderTile(t);
 }
 
-// Printer controls: POST one allow-listed command. One request per tile at a
-// time; the printer's next report, seen on the next poll, shows the effect.
+// An emergency stop supersedes pending commands without waiting for their responses.
 async function sendControl(t, body) {
-  if (t.ctlPending || !body.action) return;
-  t.ctlPending = true;
+  if (!body.action || (t.ctlPending && (body.action !== "stop" || t.ctlPending.action === "stop"))) return;
+  t.ctlPending = body;
   t.ctlError = "";
   renderTile(t);
+  // Keep this result local until we know it still belongs to the active request.
+  let message = "";
   try {
     const res = await fetch("/control/" + encodeURIComponent(t.serial), {
       method: "POST",
+      signal: AbortSignal.timeout(10000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     if (!res.ok) {
-      let message = `HTTP ${res.status}`;
+      message = `HTTP ${res.status}`;
       try {
         const err = await res.json();
         if (err && typeof err.error === "string") message = err.error;
       } catch {}
-      t.ctlError = message;
     }
-  } catch {
-    t.ctlError = "network error";
+  } catch (err) {
+    message = err.name === "TimeoutError" ? "No response after 10 s. Check the printer before retrying." : "Connection lost. Check the printer before retrying.";
   }
+  if (t.ctlPending !== body) return;
+  t.ctlError = message;
   const what = body.action === "light" ? `chamber light ${body.on ? "on" : "off"}`
     : body.action === "speed" ? `speed ${body.profile}` : body.action;
-  announce(t.ctlError ? `${nameOf(t)}: control failed · ${t.ctlError}` : `${nameOf(t)}: ${what} sent`);
-  t.ctlPending = false;
+  announce(t.ctlError ? `${nameOf(t)}: ${what} · ${t.ctlError}` : `${nameOf(t)}: ${what} sent`);
+  t.ctlPending = null;
   renderTile(t);
 }
 
@@ -3034,6 +3045,8 @@ async function syncWakeLock() {
 // Settings dialog.
 const dlg = document.getElementById("settings");
 const setLive = document.getElementById("set-live"), setSnap = document.getElementById("set-snap");
+setLive.max = LIVE_LIMITS[1];
+document.getElementById("stream-limit").hidden = multiplexed;
 function applySize() { document.documentElement.style.setProperty("--tile-min", `${TILE_SIZES[prefs.size]}px`); }
 function syncSettings() {
   setLive.value = prefs.maxLive;
