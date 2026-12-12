@@ -101,7 +101,7 @@ type ChamberSource interface {
 
 // Commander sends stop commands.
 type Commander interface {
-	// Stop sends one stop command.
+	// Stop sends one stop command and may run concurrently for multiple trips.
 	Stop(serial string) error
 }
 
@@ -208,28 +208,53 @@ func (s *Service) respond(parent context.Context, p config.Printer, probe string
 	reason := fmt.Sprintf("%s temperature %.0f°C reached the %.0f°C safety limit.", probe, value, limit)
 	s.log.Error("safety limit reached: stopping all printers", "serial", p.Serial, "probe", probe, "value", value, "limit", limit)
 	s.act.Record(p.Serial, "safety_overtemp", activity.Error, reason+" Stopping all printers.")
+
+	// Each stop owns one result slot in fleet order, regardless of completion order.
+	stopErrors := make([]error, len(s.printers))
+	// Join only this trip's stops before composing its alert.
+	var stops sync.WaitGroup
+	// Start all publishes before switching the plug off in this goroutine.
+	for i, q := range s.printers {
+		stops.Go(func() {
+			stopErrors[i] = s.cmd.Stop(q.Serial)
+			if stopErrors[i] != nil {
+				s.log.Error("safety stop failed; no retry", "serial", q.Serial, "error", stopErrors[i])
+			}
+		})
+	}
+	// Report a switch-off outcome only when this printer has a plug.
+	var powerLine string
+	// The plug request runs independently of all MQTT replies.
+	if addr := p.Setting(pandapwr.AddressKey); addr != "" {
+		// Bound the switch-off request even when the plug does not respond.
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		// Attempt the switch-off once.
+		err := s.powerOff(ctx, addr)
+		cancel()
+		if err != nil {
+			s.log.Error("safety power off failed; no retry", "serial", p.Serial, "error", err)
+			powerLine = "Panda Power switch-off FAILED: " + err.Error()
+		} else {
+			s.log.Info("safety power off sent", "serial", p.Serial)
+			s.act.Record(p.Serial, "safety_power_off", activity.Warning, "Panda Power switch-off sent")
+			powerLine = "Panda Power switch-off sent."
+		}
+	}
+	stops.Wait()
+
+	// Keep the reason, fleet results and optional plug result in that order.
 	lines := []string{reason}
-	for _, q := range s.printers {
-		if err := s.cmd.Stop(q.Serial); err != nil {
-			s.log.Error("safety stop failed", "serial", q.Serial, "error", err)
-			lines = append(lines, "Stop NOT sent to "+q.Serial+": "+err.Error())
+	// Include every failed stop in the single emergency alert.
+	for i, err := range stopErrors {
+		if err != nil {
+			lines = append(lines, "Stop NOT sent to "+s.printers[i].Serial+": "+err.Error())
 		}
 	}
 	if len(lines) == 1 {
 		lines = append(lines, "Stop sent to all printers.")
 	}
-	if addr := p.Setting(pandapwr.AddressKey); addr != "" {
-		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-		err := s.powerOff(ctx, addr)
-		cancel()
-		if err != nil {
-			s.log.Error("safety power off failed", "serial", p.Serial, "error", err)
-			lines = append(lines, "Panda Power switch-off FAILED: "+err.Error())
-		} else {
-			s.log.Warn("safety power off sent", "serial", p.Serial)
-			s.act.Record(p.Serial, "safety_power_off", activity.Warning, "Panda Power switch-off sent")
-			lines = append(lines, "Panda Power switch-off sent.")
-		}
+	if powerLine != "" {
+		lines = append(lines, powerLine)
 	}
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
