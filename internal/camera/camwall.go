@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"sort"
@@ -316,14 +317,17 @@ func (r *StatusRenderer) handleControl(w http.ResponseWriter, req *http.Request)
 		writeJSONError(w, http.StatusNotFound, "printer controls are not configured")
 		return
 	}
-	var in control.Request
+	// Decode JSON null as nil instead of dispatching a zero-value request.
+	var in *control.Request
 	dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, controlMaxBody))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "body must be a JSON object with an action")
+	// Only EOF after optional whitespace proves the entire body fits the limit.
+	if dec.Decode(&in) != nil || in == nil || dec.Decode(&struct{}{}) != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Send one JSON object with an action (maximum %d bytes).", controlMaxBody))
 		return
 	}
-	res, err := r.printer.Do(req.PathValue("serial"), "camera wall", in)
+	// Send the command only after validating the complete body.
+	res, err := r.printer.Do(req.PathValue("serial"), "camera wall", *in)
 	if err != nil {
 		var code int
 		switch {

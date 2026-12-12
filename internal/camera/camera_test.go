@@ -1,3 +1,5 @@
+// Camera HTTP tests protect what the wall displays and dispatches. A valid
+// command prefix can hide excess data even when action validation passes.
 package camera
 
 import (
@@ -635,13 +637,20 @@ func TestControlEndpoint(t *testing.T) {
 	if w := post(`{"action":"stop","temp":200}`, nil); w.Code != 400 {
 		t.Fatalf("unknown field = %d", w.Code)
 	}
-	if w := post(`{"action":"pause"}`, nil); w.Code != 200 {
+	command := `{"action":"pause"}`
+	limit := command + strings.Repeat(" ", 4096-len(command))
+	for _, body := range []string{command + `{"action":"stop"}`, command + "!", limit + " ", `null`} {
+		if w := post(body, nil); w.Code != 400 || len(cmd.sent) != 1 {
+			t.Errorf("invalid body (length %d) = %d, sent %v", len(body), w.Code, cmd.sent)
+		}
+	}
+	if w := post(limit, nil); w.Code != 200 {
 		t.Fatalf("pause on idle = %d, want the printer to decide", w.Code)
 	}
 	if w := post(`{"action":"stop"}`, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}); w.Code != 403 {
 		t.Fatalf("cross-site = %d", w.Code)
 	}
-	if len(cmd.sent) != 2 {
+	if len(cmd.sent) != 2 || cmd.sent[0] != "stop" || cmd.sent[1] != "pause" {
 		t.Fatalf("sent = %v, want the stop and the pause", cmd.sent)
 	}
 }
