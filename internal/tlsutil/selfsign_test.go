@@ -1,3 +1,5 @@
+// Ensure must reuse the certificate pair and respect the host's creation mask.
+// The pair error tests cannot detect extra permissions on newly created files.
 package tlsutil
 
 import (
@@ -27,8 +29,17 @@ func TestEnsureCreatesReusablePairWithPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cert file: %v", err)
 	}
-	if certInfo.Mode().Perm() != 0o644 {
-		t.Fatalf("cert mode = %v, want 0644", certInfo.Mode().Perm())
+	// Measure the directory's creation mask without changing the process umask.
+	ref := filepath.Join(filepath.Dir(certPath), "public")
+	if err := os.WriteFile(ref, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	public, err := os.Stat(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := certInfo.Mode().Perm(), public.Mode().Perm(); got != want {
+		t.Fatalf("cert mode = %v, want %v", got, want)
 	}
 	keyInfo, err := os.Stat(keyPath)
 	if err != nil {
