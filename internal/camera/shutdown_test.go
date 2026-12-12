@@ -1,7 +1,8 @@
 // Shutdown and stalled-read coverage: Manager.Close is terminal, capture
 // close wakes every waiter exactly once, native reads carry a bounded
 // per-frame budget, and cancellation interrupts a pending read by closing
-// the connection.
+// the connection. A stall test alone misses a reconnect loop that treats
+// writing credentials as success and retries empty sessions at full speed.
 package camera
 
 import (
@@ -21,6 +22,30 @@ func shortenReadTimeout(t *testing.T, d time.Duration) {
 	old := frameReadTimeout
 	frameReadTimeout = d
 	t.Cleanup(func() { frameReadTimeout = old })
+}
+
+// TestNativeReconnectBackoff checks scheduled delays without waiting through them.
+func TestNativeReconnectBackoff(t *testing.T) {
+	c := newCapture(cameraSpec("S1", "127.0.0.1:8883"), discardLogger(), cameraAddress)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c.cancel = cancel
+	for i, min := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 500 * time.Millisecond} {
+		fc := newFakeCamera(t)
+		switch i {
+		case 2:
+			fc.frames <- []byte("invalid")
+		case 3:
+			fc.frames <- jpeg(48)
+		}
+		close(fc.frames)
+		if c.streamOnce(ctx, fc.addr, uint64(i+1)) {
+			t.Fatalf("session %d stopped capture instead of retrying", i+1)
+		}
+		if delay := c.backoffDuration(); delay < min || delay >= min+min/5 {
+			t.Fatalf("session %d retry = %v, want %v plus <20%% jitter", i+1, delay, min)
+		}
+	}
 }
 
 // TestNativeStallOnHeaderTimesOutAndReconnects authenticates one session,

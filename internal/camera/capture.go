@@ -366,8 +366,6 @@ func (c *capture) streamOnce(ctx context.Context, address string, connectionID u
 		log.Warn("camera authentication failed", "address", address, "error", err)
 		return false
 	}
-	log.Info("camera connected", "address", address)
-	c.resetBackoff()
 
 	readCtx, stopRead := context.WithCancel(ctx)
 	defer stopRead()
@@ -379,6 +377,8 @@ func (c *capture) streamOnce(ctx context.Context, address string, connectionID u
 		_ = conn.Close()
 	}()
 
+	// The camera sends no login reply. Only a valid frame confirms the session.
+	firstFrame := true
 	for {
 		if readCtx.Err() != nil {
 			return true
@@ -399,6 +399,10 @@ func (c *capture) streamOnce(ctx context.Context, address string, connectionID u
 			}
 			log.Info("camera stream ended", "error", err)
 			return false
+		}
+		if firstFrame {
+			log.Info("camera connected", "address", address)
+			firstFrame = false
 		}
 		c.publish(frame)
 	}
@@ -487,7 +491,6 @@ func (c *capture) streamRTSPSOnce(ctx context.Context, connectionID uint64) bool
 			return false
 		}
 		_ = part.Close()
-		c.resetBackoff()
 		c.publish(&Frame{JPEG: jpeg})
 	}
 }
@@ -535,6 +538,8 @@ func (c *capture) publish(f *Frame) {
 	f.Seq = seq + 1
 	f.Captured = time.Now()
 	c.frame = f
+	// Both transports publish only validated JPEG frames.
+	c.backoffN = 0
 	old := c.notify
 	c.notify = make(chan struct{})
 	c.mu.Unlock()
@@ -552,13 +557,6 @@ func (c *capture) backoffDuration() time.Duration {
 	c.backoffN++
 	jitter := time.Duration(rand.Int64N(int64(d) / 5))
 	return d + jitter
-}
-
-// resetBackoff clears the reconnect backoff after a successful session.
-func (c *capture) resetBackoff() {
-	c.mu.Lock()
-	c.backoffN = 0
-	c.mu.Unlock()
 }
 
 // String renders a frame for logs.
