@@ -1,5 +1,7 @@
 // Camera HTTP tests protect what the wall displays and dispatches. A valid
 // command prefix can hide excess data even when action validation passes.
+// Multipart framing alone cannot detect stale first frames or a HEAD request
+// that starts capture and never returns.
 package camera
 
 import (
@@ -19,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"bambu-mqtt-proxy/internal/activity"
@@ -208,6 +211,73 @@ func TestHandlerStatusCodes(t *testing.T) {
 	if w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("snapshot must be no-store")
 	}
+}
+
+// TestStreamSkipsStaleCache keeps one request open until the next usable frame.
+func TestStreamSkipsStaleCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager([]config.Printer{cameraSpec("S1", "127.0.0.1:8883")}, discardLogger())
+		defer m.Close()
+		m.cameraEndpoint = func(config.Printer) (string, error) { return "", io.EOF }
+		c := m.get("S1")
+		c.frame = &Frame{Seq: 1, Captured: time.Now().Add(-6 * time.Second), JPEG: jpeg(40)}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/camera/S1/stream", nil)
+		req.SetPathValue("serial", "S1")
+		go m.handleStream(rec, req)
+		synctest.Wait()
+		if rec.Body.Len() != 0 {
+			t.Fatal("stream sent the stale cached frame")
+		}
+		fresh := jpeg(56)
+		c.publish(&Frame{JPEG: fresh})
+		synctest.Wait()
+		if !strings.Contains(rec.Body.String(), string(fresh)) || !rec.Flushed {
+			t.Fatal("stream did not deliver the next frame")
+		}
+	})
+}
+
+// TestStreamHead checks routing and eligibility without a capture or a wait.
+func TestStreamHead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager([]config.Printer{{Serial: "S1", Model: "P1S"}, {Serial: "X", Model: "X1C"}}, discardLogger())
+		defer m.Close()
+		started := false
+		m.cameraEndpoint = func(config.Printer) (string, error) {
+			started = true
+			return "", io.EOF
+		}
+		mux := http.NewServeMux()
+		Register(mux, m)
+		for _, tc := range []struct {
+			serial string
+			status int
+		}{{"unknown", 404}, {"X", 422}, {"S1", 200}, {"S1", 503}} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("HEAD", "/camera/"+tc.serial+"/stream", nil)
+			done := make(chan struct{})
+			go func() {
+				mux.ServeHTTP(rec, req)
+				close(done)
+			}()
+			synctest.Wait()
+			select {
+			case <-done:
+			default:
+				t.Fatal("HEAD blocked waiting for a frame")
+			}
+			if rec.Code != tc.status || started {
+				t.Fatalf("HEAD %s = %d, started capture = %v", tc.serial, rec.Code, started)
+			}
+			if tc.status == 200 {
+				if rec.Header().Get("Content-Type") != "multipart/x-mixed-replace; boundary=frame" || rec.Body.Len() != 0 {
+					t.Fatalf("HEAD response: %v, %d bytes", rec.Header(), rec.Body.Len())
+				}
+				m.Close()
+			}
+		}
+	})
 }
 
 // TestStreamWritesMultipart asserts stream framing end to end.

@@ -51,6 +51,11 @@ type Frame struct {
 	Captured time.Time
 }
 
+// Fresh reports whether the frame meets the default snapshot age limit.
+func (f *Frame) Fresh(now time.Time) bool {
+	return f != nil && now.Sub(f.Captured) <= snapshotMaxAge
+}
+
 // capture owns the camera connection for one printer serial.
 type capture struct {
 	spec config.Printer
@@ -213,7 +218,7 @@ func (c *capture) snapshot(ctx context.Context) (*Frame, bool) {
 	notify = c.notify
 	f := c.frame
 	c.mu.Unlock()
-	if f != nil && time.Since(f.Captured) <= snapshotMaxAge {
+	if f.Fresh(time.Now()) {
 		return f, true
 	}
 	timer := time.NewTimer(initialFrameWait)
@@ -226,7 +231,7 @@ func (c *capture) snapshot(ctx context.Context) (*Frame, bool) {
 			c.mu.Lock()
 			closed, f := c.closed, c.frame
 			c.mu.Unlock()
-			if !closed && f != nil && time.Since(f.Captured) <= snapshotMaxAge {
+			if !closed && f.Fresh(time.Now()) {
 				return f, true
 			}
 			return nil, false
@@ -239,7 +244,7 @@ func (c *capture) snapshot(ctx context.Context) (*Frame, bool) {
 			f := c.frame
 			notify = c.notify
 			c.mu.Unlock()
-			if f != nil && time.Since(f.Captured) <= snapshotMaxAge {
+			if f.Fresh(time.Now()) {
 				return f, true
 			}
 		}

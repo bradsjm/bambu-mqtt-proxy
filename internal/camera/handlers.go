@@ -76,7 +76,19 @@ func (m *Manager) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 func (m *Manager) handleStream(w http.ResponseWriter, r *http.Request) {
 	serial := r.PathValue("serial")
 	noStore(w)
-	if _, st := m.AcquireWeb(serial); st != StatusOK {
+	// HEAD checks the same eligibility as GET without opening a camera session.
+	head := r.Method == http.MethodHead
+	// Both methods use the same HTTP status codes.
+	var st Status
+	if head {
+		st = m.eligibility(serial, true)
+		if st == StatusOK && m.isClosed() {
+			st = StatusUnavailable
+		}
+	} else {
+		_, st = m.AcquireWeb(serial)
+	}
+	if st != StatusOK {
 		switch st {
 		case StatusUnknownSerial:
 			http.Error(w, "unknown printer serial", http.StatusNotFound)
@@ -87,16 +99,16 @@ func (m *Manager) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	// Release balances Acquire above. The loop's extra acquires are paired
-	// with its own releases, so interest ends when this handler returns.
+	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+boundary)
+	if head {
+		return
+	}
 	defer m.Release(serial)
-
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+boundary)
 	w.WriteHeader(http.StatusOK)
 
 	var lastSeq uint64
@@ -114,7 +126,11 @@ func (m *Manager) handleStream(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		// Advance past stale frames so the next wait blocks for a fresh delivery.
 		lastSeq = frame.Seq
+		if !frame.Fresh(time.Now()) {
+			continue
+		}
 		// Opportunistic write deadline: unsupported recorders (tests) and
 		// exotic ResponseWriters skip it; the heartbeat loop still bounds
 		// stalled clients through read-side disconnect detection.

@@ -1,3 +1,5 @@
+// MCP tests protect the printer state contract. Tool schema validation alone
+// cannot detect a camera reported as ready after its last frame expires.
 package mcpserver
 
 import (
@@ -64,6 +66,25 @@ func callTool(t *testing.T, c *mcp.ClientSession, name string, args map[string]a
 		t.Fatalf("%s: %v", name, err)
 	}
 	return res
+}
+
+// TestCameraFreshness checks the exact default snapshot age at the state boundary.
+func TestCameraFreshness(t *testing.T) {
+	printers := []config.Printer{{Serial: "S1", Model: "P1S"}}
+	cams := &testCamera{}
+	s := New(Deps{Printers: printers, State: printer.NewStore(printers), Cameras: cams})
+	defer s.Close()
+	now := time.Unix(100, 0).UTC()
+	s.now = func() time.Time { return now }
+	for _, tc := range []struct {
+		age  time.Duration
+		want string
+	}{{5 * time.Second, "ready"}, {5*time.Second + time.Nanosecond, "offline"}, {0, "ready"}} {
+		cams.frame = &camera.Frame{Captured: now.Add(-tc.age)}
+		if got, _ := s.buildPrinterState("S1"); got.Camera != tc.want {
+			t.Fatalf("frame age %v: camera = %q, want %q", tc.age, got.Camera, tc.want)
+		}
+	}
 }
 
 // TestToolsValidate checks all core tool outputs and the store/module boundary.

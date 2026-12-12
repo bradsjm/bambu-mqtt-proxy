@@ -143,12 +143,8 @@ func (m *Manager) get(serial string) *capture {
 	return c
 }
 
-// captureFor resolves serial to its shared capture under one eligibility
-// policy. web admits every web-camera model and refuses RTSPS models while
-// FFmpeg is missing; otherwise only chamber-protocol models qualify.
-// Ineligible serials never create a capture, and a closed manager reports
-// StatusUnavailable.
-func (m *Manager) captureFor(serial string, web bool) (*capture, Status) {
+// eligibility checks the serial, model and required transport without creating a capture.
+func (m *Manager) eligibility(serial string, web bool) Status {
 	var ok bool
 	if web {
 		_, ok = m.webSupported(serial)
@@ -157,12 +153,21 @@ func (m *Manager) captureFor(serial string, web bool) (*capture, Status) {
 	}
 	if !ok {
 		if _, known := m.bySerial[serial]; known {
-			return nil, StatusUnsupportedModel
+			return StatusUnsupportedModel
 		}
-		return nil, StatusUnknownSerial
+		return StatusUnknownSerial
 	}
 	if web && m.WebUnavailableReason(serial) != "" {
-		return nil, StatusUnavailable
+		return StatusUnavailable
+	}
+	return StatusOK
+}
+
+// captureFor resolves eligible serials to shared captures unless the manager closed.
+func (m *Manager) captureFor(serial string, web bool) (*capture, Status) {
+	// Ineligible serials must not create a capture.
+	if st := m.eligibility(serial, web); st != StatusOK {
+		return nil, st
 	}
 	c := m.get(serial)
 	if c == nil {

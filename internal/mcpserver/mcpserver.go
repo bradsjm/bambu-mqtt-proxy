@@ -193,7 +193,7 @@ func (s *Server) cameraState(serial string) string {
 	if !config.CameraEligible(s.printers[serial].model, serial) {
 		return cameraUnsupported
 	}
-	if s.cams.Latest(serial) != nil {
+	if s.cams.Latest(serial).Fresh(s.now()) {
 		return cameraReady
 	}
 	return cameraOffline
