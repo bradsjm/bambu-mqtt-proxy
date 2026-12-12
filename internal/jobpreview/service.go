@@ -180,7 +180,7 @@ func (k jobKey) archive() jobKey {
 // active reports whether a preview can be fetched for the document.
 func active(d printer.Doc) bool {
 	state, _ := d.GcodeState()
-	return state == "PREPARE" || state == "RUNNING" || state == "PAUSE" || state == "PAUSED"
+	return state == "PREPARE" || state == "SLICING" || state == "RUNNING" || state == "PAUSE" || state == "PAUSED"
 }
 
 // entry holds the last accepted immutable result.
@@ -189,6 +189,14 @@ type entry struct {
 	key jobKey
 	// result contains the thumbnail and facts.
 	result Result
+}
+
+// retrieval identifies one fetch, even when the same archive is requested again.
+type retrieval struct {
+	// key selects the archive for this attempt.
+	key jobKey
+	// cancel stops a superseded transfer and any retry wait.
+	cancel context.CancelFunc
 }
 
 // Service owns one cancellable fetch worker per printer.
@@ -209,8 +217,8 @@ type Service struct {
 	mu sync.Mutex
 	// entries holds the last accepted results.
 	entries map[string]entry
-	// pending holds ongoing retrieval selections.
-	pending map[string]jobKey
+	// pending holds the worker allowed to publish for each printer.
+	pending map[string]*retrieval
 }
 
 // New constructs a cache-only preview service and subscribes to events.
@@ -218,7 +226,8 @@ func New(printers []config.Printer, state State, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Service{printers: make(map[string]config.Printer), state: state, log: log.With("module", "jobpreview"), events: make(chan printer.Event, 64), fetch: fetch, entries: make(map[string]entry), pending: make(map[string]jobKey)}
+	// Keep completed previews separate from cancellable transfers.
+	s := &Service{printers: make(map[string]config.Printer), state: state, log: log.With("module", "jobpreview"), events: make(chan printer.Event, 64), fetch: fetch, entries: make(map[string]entry), pending: make(map[string]*retrieval)}
 	for _, p := range printers {
 		s.printers[p.Serial] = p
 	}
@@ -240,25 +249,28 @@ func (s *Service) SetActivity(log *activity.Log) { s.activity = log }
 
 // Run dispatches fetch workers and joins them on shutdown.
 func (s *Service) Run(ctx context.Context) error {
-	cancels := make(map[string]context.CancelFunc)
-	keys := make(map[string]jobKey)
+	// Workers inherit shutdown through ctx, including any superseded transfers.
 	var wg sync.WaitGroup
-	defer func() {
-		for _, cancel := range cancels {
-			cancel()
-		}
-		wg.Wait()
-	}()
+	defer wg.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case e := <-s.events:
 			k := key(e.Cur)
-			if old, ok := keys[e.Serial]; ok && old.archive() != k.archive() {
-				s.log.Debug("job preview fetch cancelled", "serial", e.Serial, "old_file", old.File, "file", k.File)
-				cancels[e.Serial]()
-				delete(keys, e.Serial)
+			// Revoke ownership even when the new selection does not start a transfer.
+			s.mu.Lock()
+			// A cancelled worker can still be returning from FTPS.
+			old := s.pending[e.Serial]
+			// Compare archive selectors, not the printer's mutable display name.
+			superseded := old != nil && old.key.archive() != k.archive()
+			if superseded {
+				delete(s.pending, e.Serial)
+			}
+			s.mu.Unlock()
+			if superseded {
+				old.cancel()
+				s.log.Debug("job preview fetch cancelled", "serial", e.Serial, "old_file", old.key.File, "file", k.File)
 			}
 			newJob := e.NewJob
 			stateInitial := slices.Contains(e.Kinds, "state_initial") && active(e.Cur)
@@ -276,27 +288,49 @@ func (s *Service) Run(ctx context.Context) error {
 				continue
 			}
 			s.mu.Lock()
-			ongoing, fetching := s.pending[e.Serial]
-			s.mu.Unlock()
-			if fetching && ongoing.archive() == k.archive() {
+			if s.pending[e.Serial] != nil {
+				s.mu.Unlock()
 				s.log.Debug("job preview fetch already pending", "serial", e.Serial, "trigger", trigger, "file", k.File)
 				continue
 			}
+			// Give this transfer a distinct owner, even on a reprint.
+			workerCtx, cancel := context.WithCancel(ctx)
+			// Only this owner may complete or clear its slot.
+			worker := &retrieval{key: k, cancel: cancel}
+			s.pending[e.Serial] = worker
+			s.mu.Unlock()
 			gcodeState, _ := e.Cur.GcodeState()
 			s.log.Debug("job preview fetch started", "serial", e.Serial, "trigger", trigger, "job_name", k.Name, "file", k.File, "plate", k.Plate, "gcode_state", gcodeState)
-			workerCtx, cancel := context.WithCancel(ctx)
-			cancels[e.Serial], keys[e.Serial] = cancel, k
-			s.mu.Lock()
-			s.pending[e.Serial] = k
-			s.mu.Unlock()
-			wg.Add(1)
-			go func(serial string, k jobKey) { defer wg.Done(); s.retrieve(workerCtx, serial, k) }(e.Serial, k)
+			// Retain only the serial, not the entire event, during the transfer.
+			serial := e.Serial
+			wg.Go(func() { s.runFetch(workerCtx, serial, worker) })
 		}
 	}
 }
 
-// retrieve retries an archive three times with a fixed interval.
-func (s *Service) retrieve(ctx context.Context, serial string, k jobKey) {
+// runFetch retires the worker on every exit. Only the current owner may publish.
+func (s *Service) runFetch(ctx context.Context, serial string, worker *retrieval) {
+	defer worker.cancel()
+	// Cancelled and discarded transfers leave completed previews intact.
+	ready, err := s.retrieve(ctx, serial, worker.key)
+	s.mu.Lock()
+	if s.pending[serial] != worker {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.pending, serial)
+	if ready != nil {
+		s.entries[serial] = *ready
+	}
+	s.mu.Unlock()
+	if err != nil {
+		s.log.Warn("job preview unavailable after three attempts; waiting for the next job or archive change", "serial", serial, "attempts", 3, "error", err)
+		s.activity.Record(serial, "job_preview_unavailable", activity.Warning, "Print details unavailable after three attempts")
+	}
+}
+
+// retrieve tries an archive three times. Cancelled or discarded transfers return no entry or error.
+func (s *Service) retrieve(ctx context.Context, serial string, k jobKey) (*entry, error) {
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -305,12 +339,12 @@ func (s *Service) retrieve(ctx context.Context, serial string, k jobKey) {
 		result, err = s.fetch(attemptCtx, s.printers[serial], k)
 		cancel()
 		if ctx.Err() != nil {
-			return
+			return nil, nil
 		}
 		d, _, _ := s.state.Get(serial)
 		if key(d).archive() != k.archive() {
 			s.log.Debug("job preview fetch discarded", "serial", serial, "attempt", attempt, "file", k.File, "succeeded", err == nil)
-			return
+			return nil, nil
 		}
 		if err == nil {
 			plate := 0
@@ -324,11 +358,7 @@ func (s *Service) retrieve(ctx context.Context, serial string, k jobKey) {
 				url := fmt.Sprintf("/camera/%s/preview?v=%x", serial, sha256.Sum256(result.PNG))
 				result.Preview.ImageURL = &url
 			}
-			s.mu.Lock()
-			s.entries[serial] = entry{k, result}
-			delete(s.pending, serial)
-			s.mu.Unlock()
-			return
+			return &entry{k, result}, nil
 		}
 		s.log.Debug("job preview attempt failed", "serial", serial, "attempt", attempt, "file", k.File, "error", err)
 		if attempt < 3 {
@@ -338,16 +368,12 @@ func (s *Service) retrieve(ctx context.Context, serial string, k jobKey) {
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return
+				return nil, nil
 			case <-timer.C:
 			}
 		}
 	}
-	s.mu.Lock()
-	delete(s.pending, serial)
-	s.mu.Unlock()
-	s.log.Warn("job preview unavailable", "serial", serial, "attempts", 3, "error", err)
-	s.activity.Record(serial, "job_preview_unavailable", activity.Warning, "Print details unavailable after three attempts")
+	return nil, err
 }
 
 // Lookup reads the last accepted entry and marks a changed selection as past.
@@ -367,7 +393,8 @@ func (s *Service) Lookup(serial string, image bool) (Result, bool) {
 		return result, true
 	}
 	status := StatusUnavailable
-	if k, ok := s.pending[serial]; ok && k.archive() == key(d).archive() {
+	// Ignore transfers that no longer match the current document.
+	if worker := s.pending[serial]; worker != nil && worker.key.archive() == key(d).archive() {
 		status = StatusPending
 	}
 	return Result{Preview: View{Status: status}}, true

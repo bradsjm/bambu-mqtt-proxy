@@ -1,3 +1,5 @@
+// Preview tests cover archive data and worker ownership. Archive and MCP checks
+// alone miss skipped SLICING starts and late replies that block a reprint.
 package jobpreview
 
 import (
@@ -11,6 +13,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"bambu-mqtt-proxy/internal/config"
@@ -101,6 +104,72 @@ func (s *testState) report(d printer.Doc, kinds ...string) {
 // jobDoc creates a printer report with an archive key.
 func jobDoc(name string) printer.Doc {
 	return printer.Doc{"print": map[string]any{"gcode_state": "RUNNING", "subtask_name": name, "plate_idx": float64(1)}}
+}
+
+// TestPreviewBootSlicing protects the one fetch for a print already slicing at boot.
+func TestPreviewBootSlicing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		state := &testState{}
+		svc := New([]config.Printer{{Serial: "S1"}}, state, nil)
+		calls := 0
+		svc.fetch = func(context.Context, config.Printer, jobKey) (Result, error) {
+			calls++
+			return Result{PNG: []byte("plate")}, nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go svc.Run(ctx)
+		state.report(printer.Doc{"print": map[string]any{"gcode_state": "SLICING", "subtask_name": "A", "plate_idx": float64(1)}}, "state_initial")
+		synctest.Wait()
+		state.report(jobDoc("A"))
+		synctest.Wait()
+		got, _ := svc.Lookup("S1", true)
+		if calls != 1 || !got.Preview.Current || string(got.PNG) != "plate" {
+			t.Fatalf("fetches = %d, preview = %+v", calls, got)
+		}
+	})
+}
+
+// TestPreviewReprint lets the cancelled transfer finish while its replacement waits.
+func TestPreviewReprint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		state := &testState{}
+		svc := New([]config.Printer{{Serial: "S1"}}, state, nil)
+		old, current := make(chan struct{}), make(chan struct{})
+		calls := 0
+		svc.fetch = func(ctx context.Context, _ config.Printer, _ jobKey) (Result, error) {
+			calls++
+			if calls == 1 {
+				<-old
+				return Result{PNG: []byte("old")}, nil
+			}
+			select {
+			case <-current:
+				return Result{PNG: []byte("new")}, nil
+			case <-ctx.Done():
+				return Result{}, ctx.Err()
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go svc.Run(ctx)
+		state.report(jobDoc("A"), "state_initial")
+		synctest.Wait()
+		state.report(printer.Doc{"print": map[string]any{"gcode_state": "IDLE", "subtask_name": "B"}})
+		synctest.Wait()
+		state.report(jobDoc("A"))
+		synctest.Wait()
+		close(old)
+		synctest.Wait()
+		if got, _ := svc.Lookup("S1", true); calls != 2 || got.Preview.Status != "pending" {
+			t.Fatalf("fetches = %d, preview after late result = %+v", calls, got)
+		}
+		close(current)
+		synctest.Wait()
+		if got, _ := svc.Lookup("S1", true); !got.Preview.Current || string(got.PNG) != "new" {
+			t.Fatalf("replacement preview = %+v", got)
+		}
+	})
 }
 
 // TestKeyChangeAndMCP checks boot-mid-print fetching, past entries, and the real MCP boundary.
