@@ -260,6 +260,12 @@ func (s *Service) Run(ctx context.Context) error {
 			k := key(e.Cur)
 			// Revoke ownership even when the new selection does not start a transfer.
 			s.mu.Lock()
+			// The previous job's cached archive remains available as history,
+			// even if a replacement with the same selectors never arrives.
+			if previous, ok := s.entries[e.Serial]; ok && e.NewJob {
+				previous.result.Preview.Current = false
+				s.entries[e.Serial] = previous
+			}
 			// A cancelled worker can still be returning from FTPS.
 			old := s.pending[e.Serial]
 			// A reprint can replace a file without changing its name or plate.
@@ -386,7 +392,7 @@ func (s *Service) Lookup(serial string, image bool) (Result, bool) {
 	defer s.mu.Unlock()
 	if e, ok := s.entries[serial]; ok {
 		result := e.result
-		result.Preview.Current = e.key.archive() == key(d).archive()
+		result.Preview.Current = result.Preview.Current && e.key.archive() == key(d).archive()
 		if !image {
 			result.PNG = nil
 		}

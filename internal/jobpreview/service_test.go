@@ -1,5 +1,6 @@
 // Preview tests cover archive data and worker ownership. Archive and MCP checks
-// alone miss skipped SLICING starts and late replies that block a reprint.
+// alone miss skipped SLICING starts, late replies, and an old image that
+// appears current after a same-name reprint cannot retrieve its archive.
 package jobpreview
 
 import (
@@ -12,6 +13,7 @@ import (
 	"log/slog"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -130,8 +132,38 @@ func TestPreviewBootSlicing(t *testing.T) {
 	})
 }
 
-// TestPreviewReprint lets the cancelled transfer finish while its replacement waits.
+// TestPreviewReprint checks both completed and in-flight previews on a reprint.
 func TestPreviewReprint(t *testing.T) {
+	t.Run("completed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			state := &testState{}
+			svc := New([]config.Printer{{Serial: "S1"}}, state, slog.New(slog.DiscardHandler))
+			var calls atomic.Int32
+			svc.fetch = func(context.Context, config.Printer, jobKey) (Result, error) {
+				if calls.Add(1) == 1 {
+					return Result{PNG: []byte("first")}, nil
+				}
+				return Result{}, io.ErrUnexpectedEOF
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go svc.Run(ctx)
+			state.report(jobDoc("A"), "state_initial")
+			synctest.Wait()
+			state.report(printer.Doc{"print": map[string]any{"gcode_state": "IDLE"}})
+			state.report(jobDoc("A"))
+			for _, attempts := range []int32{2, 4} {
+				if attempts == 4 {
+					<-time.After(61 * time.Second)
+				}
+				synctest.Wait()
+				got, _ := svc.Lookup("S1", true)
+				if calls.Load() != attempts || got.Preview.Current || string(got.PNG) != "first" {
+					t.Errorf("after %d downloads: calls=%d preview=%+v", attempts, calls.Load(), got)
+				}
+			}
+		})
+	})
 	for _, idleName := range []string{"A", "B"} {
 		t.Run("idle_"+idleName, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
