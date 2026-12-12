@@ -1,6 +1,7 @@
 // A vision result belongs to one job, with one initial layer check per job.
 // A delayed response or repeated crossing must not stop or pause another print.
-// The normal outcome and retry tests do not replace a job during inference.
+// Normal outcome tests do not replace jobs during inference or publishing,
+// which can also hide the activity for a command already dispatched.
 package platecheck
 
 import (
@@ -53,6 +54,37 @@ func TestJobReplacementDuringInference(t *testing.T) {
 					t.Fatalf("checks=%d layer checks=%d stops=%d pauses=%d activity=%+v", f.client.calls, f.client.layerCalls, f.commands.stops, f.commands.pauses, f.activity.Recent("01S1"))
 				}
 			})
+		})
+	}
+}
+
+func TestJobReplacementDuringCommand(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		err  error
+	}{
+		{"platecheck_stop_requested", nil},
+		{"platecheck_stop_failed", context.DeadlineExceeded},
+		{"platecheck_layer1_pause_sent", nil},
+		{"platecheck_layer1_pause_failed", context.DeadlineExceeded},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			f := newFixture(t, "IDLE")
+			replace := func() {
+				f.state.subscribe(printer.Event{Serial: "01S1", NewJob: true, Cur: reportDoc("PREPARE", 0, 0)})
+			}
+			if tc.kind == "platecheck_stop_requested" || tc.kind == "platecheck_stop_failed" {
+				f.commands.stopHook, f.commands.stopErr = replace, tc.err
+				f.event("PREPARE", 0, 0, "print_preparing")
+			} else {
+				f.commands.pauseHook, f.commands.pauseErr = replace, tc.err
+				f.client.layerResult = LayerResult{PAssessable: .9, PTangled: .9}
+				f.event("RUNNING", 1, 0)
+				f.event("RUNNING", 2, 0, "first_layer_complete")
+			}
+			if f.countEvents(tc.kind) != 1 {
+				t.Fatalf("activity = %+v", f.activity.Recent("01S1"))
+			}
 		})
 	}
 }

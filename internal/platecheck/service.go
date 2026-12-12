@@ -431,10 +431,10 @@ func (w *worker) sendStop(ctx context.Context, operation uint64, decision string
 		return
 	}
 	err := w.s.commands.Stop(w.printer.Serial)
-	if ctx.Err() == context.Canceled {
-		return
+	// A job change invalidates the display state, not the command history.
+	if ctx.Err() != context.Canceled {
+		w.setStatusKeepingScores("stop_requested")
 	}
-	w.setStatusKeepingScores("stop_requested")
 	w.s.activity.Record(w.printer.Serial, "platecheck_stop_requested", activity.Warning, "Plate looks occupied, stopping print")
 	pendingLayer, pendingPrepare := 0, false
 	if w.pending != nil {
@@ -450,7 +450,9 @@ func (w *worker) sendStop(ctx context.Context, operation uint64, decision string
 	}
 	w.s.log.Debug("Plate-check stop command sent", attrs...)
 	if err != nil {
-		w.setStatusKeepingScores("stop_failed")
+		if ctx.Err() != context.Canceled {
+			w.setStatusKeepingScores("stop_failed")
+		}
 		w.s.activity.Record(w.printer.Serial, "platecheck_stop_failed", activity.Error, "Plate-check stop command failed, check the printer")
 	}
 }

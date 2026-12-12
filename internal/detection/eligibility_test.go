@@ -1,6 +1,7 @@
 // Only currently eligible inspections may upload a frame or report an outcome.
 // A late frame, response or cancellation can escape an earlier eligibility check.
-// The existing new-print test covers only a successful response after job replacement.
+// Per-print cancellation must not hide a terminal account response. The
+// new-print test covers only a successful response after job replacement.
 package detection
 
 import (
@@ -74,13 +75,16 @@ func TestInspectionInvalidatedDuringFrameWait(t *testing.T) {
 }
 
 func TestInspectionInvalidatedDuringUpload(t *testing.T) {
-	for _, failure := range []bool{false, true} {
+	for _, outcome := range []string{"success", "cancel", "account"} {
 		synctest.Test(t, func(t *testing.T) {
 			w := newEtWorld(t)
 			release := make(chan struct{})
 			w.client.process = func(int) (Result, error) {
 				<-release
-				if failure {
+				switch outcome {
+				case "account":
+					return Result{}, &APIError{Type: "OE_INVALID_API_KEY", Status: 403}
+				case "cancel":
 					return Result{}, context.Canceled
 				}
 				return Result{PrintQuality: 1, WarningSuggested: true, PauseSuggested: true}, nil
@@ -91,6 +95,9 @@ func TestInspectionInvalidatedDuringUpload(t *testing.T) {
 			w.store.SetOnline("S1", false)
 			close(release)
 			synctest.Wait()
+			if suspended, _ := w.engine.AccountSuspended(); suspended != (outcome == "account") {
+				t.Errorf("outcome=%s, account suspended=%t", outcome, suspended)
+			}
 			if calls, _ := w.client.counts(); calls != 1 || w.status().Processing || w.status().Quality != 0 || w.control.count() != 0 || hasActivityKind(w.activity.Recent("S1"), "ai_warning") || hasActivityKind(w.activity.Recent("S1"), "ai_degraded") {
 				t.Fatalf("uploads=%d status=%+v activity=%+v", calls, w.status(), w.activity.Recent("S1"))
 			}

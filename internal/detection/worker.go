@@ -327,20 +327,21 @@ func (w *worker) run(ctx context.Context) {
 // retry. Repeated failures extend one interruption instead of starting new
 // ones; cause is the plain-language explanation shown to users.
 func (w *worker) fail(ctx context.Context, counter uint64, reason, cause string, err error, recommended int) {
+	// Account restrictions apply even after this print loses eligibility.
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.AccountTerminal() {
+		w.e.suspend(apiErr.Reason(), apiErr)
+		return
+	}
 	w.mu.Lock()
 	w.st.Processing = false
 	if !w.allowed(ctx, counter) {
 		w.mu.Unlock()
 		return
 	}
-	var apiErr *APIError
+	// Only an eligible inspection can change the per-print fallback.
 	switched := false
-	if errors.As(err, &apiErr) {
-		if apiErr.AccountTerminal() {
-			w.mu.Unlock()
-			w.e.suspend(apiErr.Reason(), apiErr)
-			return
-		}
+	if apiErr != nil {
 		if apiErr.WorkerTerminal() {
 			reason = ReasonRequestInvalid
 		}
