@@ -33,8 +33,17 @@ type View struct {
 	Stage *string `json:"stage"`
 	// JobName is subtask_name, or gcode_file when the name is empty.
 	JobName *string `json:"job_name"`
-	// StartedAt is gcode_start_time in RFC3339 UTC.
+	// StartedAt is gcode_start_time in RFC3339 UTC, or when the proxy saw
+	// the job begin for printers that do not report it.
 	StartedAt *string `json:"started_at"`
+	// Outcome is finished, cancelled, or failed for an ended print. It is
+	// null while a print runs and when the result is unknown.
+	Outcome *string `json:"outcome"`
+	// EndedAt is when the proxy saw the print end, in RFC3339 UTC.
+	EndedAt *string `json:"ended_at"`
+	// EndedBefore replaces EndedAt when the print ended before the proxy
+	// first saw the printer. It is the latest possible end time.
+	EndedBefore *string `json:"ended_before"`
 	// Progress is the reported mc_percent, or null when unknown.
 	Progress *float64 `json:"progress"`
 	// RemainingMinutes is the reported mc_remaining_time.

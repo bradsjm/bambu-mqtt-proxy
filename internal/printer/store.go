@@ -21,6 +21,8 @@ type storedPrinter struct {
 	online bool
 	// lastReportAt is the display-only report timestamp.
 	lastReportAt time.Time
+	// job remembers when the current or last print started and how it ended.
+	job jobTrack
 }
 
 // Store holds documents and connectivity under one mutex.
@@ -67,6 +69,7 @@ func (s *Store) Apply(serial string, payload []byte) {
 	prev := p.doc
 	p.doc = mergeDoc(prev, delta, true)
 	p.lastReportAt = time.Now()
+	p.job = p.job.next(prev, p.doc, p.lastReportAt)
 	s.printers[serial] = p
 	log, subscribers := s.activity, append([]func(Event){}, s.subscribers...)
 	// catalog is captured with the report so projection needs no store lock.
@@ -166,6 +169,7 @@ func (s *Store) View(serial string) (View, bool) {
 	// snap keeps this view's complete projection on one catalog version.
 	snap := catalog.Snapshot(serial)
 	v := Build(p.doc, p.identity, p.online, p.lastReportAt, now, snap)
+	p.job.apply(&v)
 	if read != nil && !config.ChamberTemperatureSupported(v.Model, v.Serial) {
 		if temp, at, ok := read(serial); ok && now.Sub(at) <= FreshnessWindow {
 			v.ChamberTemp = &temp
