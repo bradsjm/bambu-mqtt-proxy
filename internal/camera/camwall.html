@@ -2022,7 +2022,7 @@ function setControl(el, iconId, label, busy = false) {
 // current state.
 function renderControls(t, b, d, bd) {
   const p = t.data, r = t.r, name = nameOf(t);
-  // A control can disappear while it has keyboard focus.
+  // A control can disappear or become disabled while it has keyboard focus.
   const focused = [r.ctlBar, r.stopAsk, r.aiAsk].some(el => el.contains(document.activeElement)) ? document.activeElement : null;
   const controls = Array.isArray(p.controls) ? p.controls : [];
   const pauseAction = controls.includes("pause") ? "pause" : controls.includes("resume") ? "resume" : "";
@@ -2082,7 +2082,7 @@ function renderControls(t, b, d, bd) {
   r.stopAsk.hidden = !t.confirmStop;
   // The question replaces the controls, so a second tap cannot confirm it.
   r.ctlBar.hidden = t.confirmStop;
-  if (focused && !focused.checkVisibility()) r.disclose.focus();
+  if (focused && (focused.disabled || !focused.checkVisibility())) r.disclose.focus();
 }
 // renderAlerts lists every active condition. It rebuilds only on a change, so
 // links keep keyboard focus across status polls.
@@ -2477,9 +2477,10 @@ async function sendControl(t, body) {
   if (t.ctlPending?.ctrl !== ctrl) return;
   t.ctlError = message;
   announce(`${nameOf(t)}: ${message || `${commandName(body)} sent`}`);
-  // A stop replaces every open print command, and pause and resume replace each other.
+  // A sent stop replaces every open print command, and pause and resume replace
+  // each other. A command that was not sent replaces only its own earlier try.
   const replaced = { stop: ["pause", "resume", "speed"], pause: ["resume"], resume: ["pause"] }[body.action] ?? [];
-  for (const action of [body.action, ...replaced]) t.expects.delete(action);
+  for (const action of [body.action, ...(message ? [] : replaced)]) t.expects.delete(action);
   if (!message) t.expects.set(body.action, { sent: body, until: Date.now() + CONFIRM_MS, late: false });
   t.ctlPending = null;
   renderTile(t);
