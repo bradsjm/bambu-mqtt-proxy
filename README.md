@@ -234,8 +234,8 @@ Open `http://<host>:8080/camwall`.
 
 ![Camera wall dashboard showing multiple printers](docs/camwall.png)
 
-- **Controls** — each tile carries buttons for chamber light, pause/resume,
-  and emergency stop, plus a speed-profile selector. They `POST` to
+- **Controls** — each tile carries labelled controls for pause/resume, chamber
+  light, speed profile, and emergency stop. They `POST` to
   `/control/{serial}` with a JSON body:
 
   ```json
@@ -246,24 +246,31 @@ Open `http://<host>:8080/camwall`.
   `200` `{"serial":"...","action":"...","sent":true}`; `400` invalid body,
   unknown action, missing `on`, or bad profile; `404` unknown printer;
   `502` the command could not be sent; `503` the printer is not connected. Errors
-  return `{"error":"..."}`. There is no authentication and no confirmation;
-  stop is the emergency stop and sends immediately.
+  return `{"error":"..."}`. There is no authentication, and the endpoint
+  does not ask for confirmation: `stop` is the emergency stop and sends
+  immediately. The wall itself asks once before it sends `stop`. After a
+  command, its button shows progress until the printer reports the effect, and
+  the tile shows an alert when that takes longer than 15 seconds.
 
-- **Tiles** pair each camera with color-coded print state, a progress edge,
-  and a headline progress/time-left figure. Printer problems appear as a
-  severity-colored banner with messages from Bambu Studio's official
-  per-model message catalog at `e.bambulab.com`.
-- **Detail levels** — click a tile's details panel to step through compact,
-  vitals (layer count, finish time, nozzle/bed/chamber temperature gauges),
-  and full details. Full details retain every constituent code's description
-  and individual Bambu reference link, plus the recent activity log (up to 50
+- **Tiles** pair each camera with color-coded print state, progress, the job
+  with its time left, temperatures, module readings, and the loaded filament.
+  An ended print shows whether it finished, failed, or was cancelled, and when.
+  A print that ended before the proxy started shows the latest possible time,
+  and `Ended` when the printer no longer reports the result. Printer
+  problems appear in full, with messages from Bambu Studio's official
+  per-model message catalog at `e.bambulab.com`. Build-plate check,
+  over-temperature stop, and AI alerts join the same list.
+- **Details** — the button at the foot of a tile opens the sliced job facts,
+  the AMS drawing, print checks, and printer facts. Open details add every
+  constituent code's description and individual Bambu reference link, plus the
+  recent activity log (up to 50
   entries per printer: print state changes, printer problems and resolutions,
   connectivity, AI detection events). Problem entries carry a `Look up` link.
   The log is held in memory and starts empty after each proxy restart.
 - **Fleet chips** in the top bar count printers per state and double as
-  filters; **needs attention** collects failed, paused, and
-  serious-alert printers, plus detection warnings or pause attempts when the
-  Gadget integration is on.
+  filters; **needs attention** collects failed prints and serious alerts, plus
+  build-plate check warnings during a print, and detection warnings or pause
+  attempts when the Gadget integration is on.
 - **Layout** — click a camera to focus it full-width; drag the grip (or use
   the arrow keys when focused) to reorder tiles. Tiles resize to the window,
   from one column on phones to a grid on wall displays.
@@ -272,8 +279,8 @@ Open `http://<host>:8080/camwall`.
   visible tiles use snapshots; background tabs and disconnected printers hold
   no camera connection.
 - **Settings** — the dialog sets the live-stream cap (1–4, or 1–16 on HTTP/2 or HTTP/3), snapshot refresh
-  interval (2–60 s), tile size, and detail level, plus a keep-screen-awake
-  option. Order, filters, and settings persist in that browser's local storage
+  interval (2–60 s), tile size, and whether all details are open, plus a
+  keep-screen-awake option. Order, filters, and settings persist in that browser's local storage
   only; the proxy stores no wall state.
 - **URL parameters** — `?kiosk=1` hides the top bar and always requests a
   screen wake lock; `?maxLive=` and `?interval=` override stored stream
@@ -557,7 +564,8 @@ recommendations:
 - A pause recommendation sends a single LAN `pause` command. Each
   recommendation pauses at most once; the proxy never retries a pause and
   never resumes the print.
-- The AI badge on a camera wall tile toggles detection for that printer.
+- The AI control on a camera wall tile opens an option that turns detection off
+  or on for that printer.
 
 **Consent.** Enabling detection with a key is an explicit opt-in to the
 service: camera snapshots leave your LAN for OctoEverywhere's servers, and the

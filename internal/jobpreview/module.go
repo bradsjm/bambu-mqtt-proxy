@@ -38,7 +38,7 @@ func (s *Service) Display(serial string) *module.Display {
 	if result.Preview.Status == StatusPending {
 		value, tone = "Downloading print details", "info"
 	}
-	return &module.Display{Panel: &module.Panel{Title: "Print details", Level: 3, Rows: []module.Row{{Label: "Status", Value: value, Tone: tone}}}}
+	return &module.Display{Panel: &module.Panel{Title: "Print details", Rows: []module.Row{{Label: "Status", Value: value, Tone: tone}}}}
 }
 
 // Module returns preview lifecycle, wall, HTTP, and MCP hooks.

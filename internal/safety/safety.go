@@ -92,6 +92,8 @@ var defaultLimits = limits{370, 135, 80}
 // StateSource reads the core printer document and connectivity.
 type StateSource interface {
 	Get(serial string) (printer.Doc, bool, bool)
+	// Subscribe installs a non-blocking report subscriber.
+	Subscribe(func(printer.Event))
 }
 
 // ChamberSource reads the retained accessory chamber reading.
@@ -129,16 +131,42 @@ type Service struct {
 	tripped map[string]bool
 	// responses joins emergency work at shutdown.
 	responses sync.WaitGroup
+	// mu guards alerts.
+	mu sync.Mutex
+	// alerts holds each tripped printer's wall text until its next print starts.
+	alerts map[string]string
 }
 
 // New builds the safety service for the configured printers.
 func New(printers []config.Printer, state StateSource, chamber ChamberSource, cmd Commander, act *activity.Log, notify notification.Settings, log *slog.Logger) *Service {
-	return &Service{printers: printers, state: state, chamber: chamber, cmd: cmd, act: act,
-		notify: notify, log: log, send: notification.SendEmergency, powerOff: pandapwr.PowerOff, tripped: make(map[string]bool)}
+	s := &Service{printers: printers, state: state, chamber: chamber, cmd: cmd, act: act,
+		notify: notify, log: log, send: notification.SendEmergency, powerOff: pandapwr.PowerOff,
+		tripped: make(map[string]bool), alerts: make(map[string]string)}
+	state.Subscribe(func(e printer.Event) {
+		if e.NewJob {
+			s.mu.Lock()
+			delete(s.alerts, e.Serial)
+			s.mu.Unlock()
+		}
+	})
+	return s
 }
 
-// Module declares the safety monitor lifecycle.
-func (s *Service) Module() module.Module { return module.Module{Name: "safety", Run: s.Run} }
+// Module declares the safety monitor lifecycle and its camera wall alert.
+func (s *Service) Module() module.Module {
+	return module.Module{Name: "safety", Run: s.Run, Display: s.Display}
+}
+
+// Display returns the last trip of one printer as an alert, or nil without one.
+func (s *Service) Display(serial string) *module.Display {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	text, ok := s.alerts[serial]
+	if !ok {
+		return nil
+	}
+	return &module.Display{Alerts: []module.Alert{{Severity: activity.Error, Text: text}}}
+}
 
 // Run checks temperatures once per second and waits for responses at shutdown.
 func (s *Service) Run(ctx context.Context) error {
@@ -189,6 +217,9 @@ func (s *Service) check(ctx context.Context, p config.Printer) {
 		return
 	}
 	s.tripped[p.Serial] = true
+	s.mu.Lock()
+	s.alerts[p.Serial] = overTempReason(probe, value, limit) + " Stopping all printers."
+	s.mu.Unlock()
 	s.responses.Go(func() { s.respond(ctx, p, probe, value, limit) })
 }
 
@@ -202,10 +233,15 @@ func overLimit(temps printer.Temps, lim limits) (probe string, value, limit floa
 	return "", 0, 0, false
 }
 
+// overTempReason states which limit a reading reached.
+func overTempReason(probe string, value, limit float64) string {
+	return fmt.Sprintf("%s temperature %.0f°C reached the %.0f°C safety limit.", probe, value, limit)
+}
+
 // respond stops every printer, switches the impacted printer's Panda PWR off when configured, and sends one emergency notification that lists the outcome.
 func (s *Service) respond(parent context.Context, p config.Printer, probe string, value, limit float64) {
 	name := cmp.Or(p.Name, p.Serial)
-	reason := fmt.Sprintf("%s temperature %.0f°C reached the %.0f°C safety limit.", probe, value, limit)
+	reason := overTempReason(probe, value, limit)
 	s.log.Error("safety limit reached: stopping all printers", "serial", p.Serial, "probe", probe, "value", value, "limit", limit)
 	s.act.Record(p.Serial, "safety_overtemp", activity.Error, reason+" Stopping all printers.")
 
@@ -256,6 +292,12 @@ func (s *Service) respond(parent context.Context, p config.Printer, probe string
 	if powerLine != "" {
 		lines = append(lines, powerLine)
 	}
+	// A print started during the response has already cleared the alert.
+	s.mu.Lock()
+	if _, ok := s.alerts[p.Serial]; ok {
+		s.alerts[p.Serial] = strings.Join(lines, " ")
+	}
+	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	if err := s.send(ctx, s.notify, "FIRE RISK: "+name, strings.Join(lines, "\n")); err != nil {

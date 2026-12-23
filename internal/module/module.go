@@ -15,7 +15,7 @@ type Module struct {
 	Run func(ctx context.Context) error
 	// State returns non-blocking per-printer state.
 	State func(serial string) any
-	// Display returns non-blocking camera wall badges and panels.
+	// Display returns non-blocking camera wall readings, alerts, and panels.
 	Display func(serial string) *Display
 	// StatusValue returns the module's status member.
 	StatusValue func() any
@@ -28,30 +28,42 @@ type Module struct {
 // Display is one module's contribution to one printer tile. The wall polls
 // /camera/status, so values may change on every poll.
 type Display struct {
-	// Overlay holds short badges drawn over the camera image.
-	Overlay []Badge `json:"overlay,omitempty"`
+	// Readings holds short values that join the tile's temperature row.
+	Readings []Reading `json:"readings,omitempty"`
+	// Alerts holds conditions that need the user, shown on every tile.
+	Alerts []Alert `json:"alerts,omitempty"`
 	// Panel is an optional titled section in the tile details.
 	Panel *Panel `json:"panel,omitempty"`
 }
 
-// Badge is one short glass pill drawn over the camera image.
-type Badge struct {
-	// Text is the visible pill text; keep it to a few words.
+// Reading is one short value in the tile's reading row.
+type Reading struct {
+	// Icon names a wall icon, such as "power" or "thermo". Without a known
+	// icon the reading shows only its text.
+	Icon string `json:"icon,omitempty"`
+	// Text is the display-ready value, including its unit.
 	Text string `json:"text"`
-	// Tone colors the pill: "calm", "info", "warn", "error", or empty for
+	// Tone colors the text: "calm", "info", "warn", "error", or empty for
 	// neutral.
 	Tone string `json:"tone,omitempty"`
-	// Title is the tooltip and accessible description.
+	// Title names the value for the tooltip and screen readers.
 	Title string `json:"title,omitempty"`
+}
+
+// Alert is one condition in the tile's alert list. Return it only while the
+// condition matters: an "error" alert, or a "warning" alert during a print,
+// puts the printer under "needs attention".
+type Alert struct {
+	// Severity is "info", "warning", or "error".
+	Severity string `json:"severity"`
+	// Text states what happened and what to do.
+	Text string `json:"text"`
 }
 
 // Panel is one titled section of label and value rows in the tile details.
 type Panel struct {
 	// Title names the section.
 	Title string `json:"title"`
-	// Level is the lowest tile detail level that shows the panel: 1 compact,
-	// 2 vitals, 3 full. Zero means 3.
-	Level int `json:"level,omitempty"`
 	// Rows are shown in order.
 	Rows []Row `json:"rows"`
 }
@@ -62,7 +74,7 @@ type Row struct {
 	Label string `json:"label"`
 	// Value is the display-ready value, including its unit.
 	Value string `json:"value"`
-	// Tone colors the value with the Badge tone vocabulary.
+	// Tone colors the value with the Reading tone vocabulary.
 	Tone string `json:"tone,omitempty"`
 	// Section is a subheading rendered when it differs from the previous row's.
 	Section string `json:"section,omitempty"`

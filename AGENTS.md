@@ -36,7 +36,7 @@ The core is the MQTT proxy path (config, broker, routing, printer), cameras, the
 | `Name` | Stable key used by the wall, status, and MCP. |
 | `Run` | Background work until cancellation. |
 | `State` | Per-printer state. The core serves it as the wall tile member `<name>` and as MCP `state.modules.<name>`. |
-| `Display` | Camera wall badges over the image, or a titled details panel. |
+| `Display` | Camera wall content: `Readings` in the tile's reading row, `Alerts` that need the user, or a titled `Panel` in the details. |
 | `StatusValue` | The `/status` member `<name>`. |
 | `Routes` | HTTP handlers. `module.Mount` protects the write routes. |
 | `MCP` | MCP tools, registered with `mcp.AddTool`. |

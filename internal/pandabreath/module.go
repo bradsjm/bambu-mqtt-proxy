@@ -110,43 +110,29 @@ func (s *Store) snapshot(serial string) (v ModuleState, ok bool) {
 	return v, true
 }
 
-// Display returns the Panda Breath panel and warming badge for one printer, or nil when the printer has no configured device or nothing to show.
+// Display returns the chamber trend or a link problem for one printer, or nil when the printer has no configured device or nothing to show.
 func (s *Store) Display(serial string) *module.Display {
 	v, ok := s.snapshot(serial)
 	if !ok {
 		return nil
 	}
-	// Link shows only when something is wrong; a healthy link adds nothing, and
-	// the chamber reading already appears in the printer's temperature chips.
-	var rows []module.Row
-	switch v.Link {
-	case LinkConnected:
-	case LinkNoReadings:
-		rows = append(rows, module.Row{Label: "Link", Value: "Connected · no readings", Tone: "warn"})
+	// The chamber temperature itself already appears in the printer's own readings.
+	reading := module.Reading{Icon: "thermo", Title: "Panda Breath"}
+	switch {
+	case v.Link == LinkNoReadings:
+		reading.Text, reading.Tone = "Panda Breath has no readings", "warn"
+	case v.Link == LinkOffline:
+		reading.Text, reading.Tone = "Panda Breath offline", "warn"
+	case v.Trend == TrendWarming:
+		reading.Text = fmt.Sprintf("Chamber warming %.1f °C/min", *v.RateCPerMin)
+	case v.Trend == TrendCooling:
+		reading.Text = fmt.Sprintf("Chamber cooling %.1f °C/min", -*v.RateCPerMin)
+	case v.Trend == TrendSteady:
+		reading.Text = "Chamber steady"
 	default:
-		rows = append(rows, module.Row{Label: "Link", Value: "Offline", Tone: "warn"})
-	}
-	d := &module.Display{}
-	// Warming is stated once, by the overlay badge; the panel keeps the other trends.
-	if v.ChamberC != nil && v.Trend != "" {
-		switch v.Trend {
-		case TrendWarming:
-			rate := *v.RateCPerMin
-			d.Overlay = []module.Badge{{Text: "Chamber warming", Tone: "calm",
-				Title: fmt.Sprintf("Panda Breath: chamber rising %.1f °C per minute", rate)}}
-		case TrendCooling:
-			rows = append(rows, module.Row{Label: "Trend", Value: fmt.Sprintf("Cooling · −%.1f °C/min", -*v.RateCPerMin)})
-		default:
-			rows = append(rows, module.Row{Label: "Trend", Value: "Steady"})
-		}
-	}
-	if len(rows) > 0 {
-		d.Panel = &module.Panel{Title: "Panda Breath", Rows: rows}
-	}
-	if d.Panel == nil && len(d.Overlay) == 0 {
 		return nil
 	}
-	return d
+	return &module.Display{Readings: []module.Reading{reading}}
 }
 
 // configured reports whether serial has a Panda Breath address. targets is fixed at construction, so no lock is needed.

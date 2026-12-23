@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"bambu-mqtt-proxy/internal/activity"
 	"bambu-mqtt-proxy/internal/module"
 )
 
@@ -106,7 +107,7 @@ func (s *Service) statusMap() any {
 	return out
 }
 
-// Display renders the approved fixed-text panel without controls or overlay badges.
+// Display renders the fixed-text panel and the alerts that need the user.
 func (s *Service) Display(serial string) *module.Display {
 	value := s.moduleState(serial)
 	if value == nil {
@@ -156,7 +157,46 @@ func (s *Service) Display(serial string) *module.Display {
 		}
 		rows = append(rows, row)
 	}
-	return &module.Display{Panel: &module.Panel{Title: "Print checks", Level: 3, Rows: rows}}
+	gcodeState := ""
+	if s.state != nil {
+		doc, _, _ := s.state.Get(serial)
+		gcodeState, _ = doc.GcodeState()
+	}
+	return &module.Display{Alerts: alerts(v, gcodeState), Panel: &module.Panel{Title: "Print checks", Rows: rows}}
+}
+
+// alerts lists the check outcomes that need the user in the printer's current
+// gcode_state. A status lasts until the next job, so an outcome that matters
+// only during its print ends with that print.
+func alerts(v ModuleState, gcodeState string) []module.Alert {
+	paused := gcodeState == "PAUSE" || gcodeState == "PAUSED"
+	active := paused || gcodeState == "RUNNING" || gcodeState == "PREPARE" || gcodeState == "SLICING"
+	var out []module.Alert
+	add := func(severity, text string) { out = append(out, module.Alert{Severity: severity, Text: text}) }
+	switch {
+	case v.State == "stopped":
+		add(activity.Warning, "Plate looked occupied, and the print stopped after a plate-check request. Clear the plate before printing again.")
+	case v.State == "stop_requested" && active:
+		add(activity.Warning, "Plate looks occupied. Stop sent, waiting for the printer to confirm.")
+	case v.State == "stop_failed" && active:
+		add(activity.Error, "Plate looks occupied, but the stop command failed. Check the printer.")
+	case v.State == "stop_unconfirmed" && active:
+		add(activity.Error, "Plate looks occupied, but the printer did not confirm the stop. Check the printer.")
+	}
+	switch first := v.FirstLayer; {
+	case first.State == "warning" && active:
+		add(activity.Warning, "First-layer check found a possible problem. Check the printer.")
+	case first.State != "pause":
+	case first.Pause == "confirmed" && paused:
+		add(activity.Warning, "First-layer check paused the print. Check the first layer before resuming.")
+	case first.Pause == "pending" && active:
+		add(activity.Warning, "First-layer check found a possible failure. Pause sent, waiting for the printer to confirm.")
+	case first.Pause == "failed" && active:
+		add(activity.Error, "First-layer check found a possible failure, but the pause command failed. Check the printer.")
+	case first.Pause == "unconfirmed" && active:
+		add(activity.Error, "First-layer check found a possible failure, but the printer did not confirm the pause. Check the printer.")
+	}
+	return out
 }
 
 // wholeText renders a whole-percentage threshold without decimals.

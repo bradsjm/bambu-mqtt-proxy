@@ -146,7 +146,7 @@ func serve(sigCtx context.Context, cfg *config.Config, logger *slog.Logger, stor
 	breath := pandabreath.New(cfg.Printers, logger)
 	printerStore.SetChamberReader(breath.Chamber)
 	// Panda PWR smart plug power: one HTTP poll loop per printer
-	// configured with a panda_pwr address, feeding the wall panel and
+	// configured with a panda_pwr address, feeding the wall reading and
 	// MCP state.modules.pandapwr.
 	pwr := pandapwr.New(cfg.Printers, logger)
 	// Printer controls: the only allow-listed path from the camera wall and

@@ -1,5 +1,7 @@
 // These tests protect one fleet response per over-limit episode. A slow stop
 // must not delay another action. The latch test alone uses immediate replies.
+// The alert test protects the wall alert, which must outlast the hot reading
+// and end with the next print.
 package safety
 
 import (
@@ -93,6 +95,45 @@ func TestConcurrentTrips(t *testing.T) {
 		if calls["alert-S1"] != 1 || calls["alert-S2"] != 1 {
 			t.Errorf("want one alert per trip, got %v", calls)
 		}
+	})
+}
+
+// TestAlertLastsUntilNextPrint fails if cooling clears the alert, a new print
+// keeps it, or a response that ends after the new print brings it back.
+func TestAlertLastsUntilNextPrint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		printers := []config.Printer{{Serial: "S1", Model: "P1S"}, {Serial: "S2", Model: "P1S"}}
+		state := printer.NewStore(printers)
+		release := make(chan struct{})
+		s := New(printers, state, nil, stopFunc(func(string) error { <-release; return nil }), nil, notification.Settings{}, slog.New(slog.DiscardHandler))
+		s.send = func(context.Context, notification.Settings, string, string) error { return nil }
+		shown := func(want string) {
+			t.Helper()
+			got := ""
+			for _, p := range printers {
+				if d := s.Display(p.Serial); d != nil {
+					got += p.Serial + ":" + d.Alerts[0].Severity + " "
+				}
+			}
+			if got != want {
+				t.Fatalf("alerts = %q, want %q", got, want)
+			}
+		}
+		report := func(body string) {
+			state.Apply("S1", []byte(`{"print":{`+body+`}}`))
+			s.check(t.Context(), printers[0])
+			synctest.Wait()
+		}
+		state.SetOnline("S1", true)
+		report(`"gcode_state":"RUNNING","nozzle_temper":330,"bed_temper":60`)
+		shown("S1:error ")
+		report(`"gcode_state":"FAILED","nozzle_temper":100`)
+		shown("S1:error ")
+		report(`"gcode_state":"PREPARE"`)
+		shown("")
+		close(release)
+		s.responses.Wait()
+		shown("")
 	})
 }
 

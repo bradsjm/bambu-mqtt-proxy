@@ -28,7 +28,7 @@ type ModuleState struct {
 	PowerW *float64 `json:"power_w,omitempty"`
 }
 
-// Module declares the store's lifecycle and the camera wall panel and
+// Module declares the store's lifecycle and the camera wall reading and
 // per-printer state hooks.
 func (s *Store) Module() module.Module {
 	return module.Module{
@@ -66,27 +66,19 @@ func (s *Store) snapshot(serial string) (v ModuleState, ok bool) {
 	return ModuleState{Link: LinkConnected, PowerW: &w}, true
 }
 
-// Display returns the Panda PWR panel for one printer, or nil when the
-// printer has no configured device or nothing to show. The panel shows the
-// link only when offline and, while the reading is fresh, the power draw in
-// whole watts.
+// Display returns the power draw in whole watts for one printer, or an
+// offline note without a fresh reading. It is nil when the printer has no
+// configured device.
 func (s *Store) Display(serial string) *module.Display {
 	v, ok := s.snapshot(serial)
 	if !ok {
 		return nil
 	}
-	// A healthy link adds nothing, so the Link row shows only when offline.
-	var rows []module.Row
-	if v.Link != LinkConnected {
-		rows = append(rows, module.Row{Label: "Link", Value: "Offline", Tone: "warn"})
-	}
+	reading := module.Reading{Icon: "power", Text: "Panda Power offline", Tone: "warn"}
 	if v.PowerW != nil {
-		rows = append(rows, module.Row{Label: "Power", Value: fmt.Sprintf("%.0f W", *v.PowerW)})
+		reading = module.Reading{Icon: "power", Text: fmt.Sprintf("%.0f W", *v.PowerW), Title: "Panda Power"}
 	}
-	if len(rows) == 0 {
-		return nil
-	}
-	return &module.Display{Panel: &module.Panel{Title: "Panda Power", Rows: rows}}
+	return &module.Display{Readings: []module.Reading{reading}}
 }
 
 // configured reports whether serial has a Panda PWR address. targets is

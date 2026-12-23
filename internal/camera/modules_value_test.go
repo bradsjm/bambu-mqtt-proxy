@@ -25,7 +25,7 @@ func TestSetModulesRejectsStateKeyCollision(t *testing.T) {
 func TestModuleDisplayRowSectionNoteRoundTrip(t *testing.T) {
 	printers := previewPrinters()
 	renderer := NewStatusRenderer(NewManager(printers, discardLogger()), printer.NewStore(printers))
-	want := module.Display{Panel: &module.Panel{Title: "Print checks", Level: 3, Rows: []module.Row{
+	want := module.Display{Panel: &module.Panel{Title: "Print checks", Rows: []module.Row{
 		{Label: "Plate", Value: "Not checked", Note: "Proxy started after this print began", Section: "Before printing"},
 		{Label: "Rule", Value: "Stops the print if the plate looks occupied (over 50%)", Section: "Before printing"},
 		{Label: "First layer", Value: "Pause sent", Tone: "error", Note: "Waiting for the printer to confirm", Section: "After layer 1"},
@@ -38,7 +38,7 @@ func TestModuleDisplayRowSectionNoteRoundTrip(t *testing.T) {
 	if !ok || got.Panel == nil {
 		t.Fatalf("modules = %+v, want sample display", tiles[0].Modules)
 	}
-	if got.Panel.Title != "Print checks" || got.Panel.Level != 3 || len(got.Panel.Rows) != len(want.Panel.Rows) {
+	if got.Panel.Title != "Print checks" || len(got.Panel.Rows) != len(want.Panel.Rows) {
 		t.Fatalf("panel = %+v, want %+v", got.Panel, want.Panel)
 	}
 	for i, row := range want.Panel.Rows {
