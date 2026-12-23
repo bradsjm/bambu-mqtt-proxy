@@ -461,7 +461,6 @@ legend { padding: 0; margin-bottom: .4rem; font-size: .85rem; }
   <symbol id="i-fan" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7 2 0 2 3-2 7M14 12c4 0 7 1 7 4 0 2-3 2-7-2M12 14c0 4-1 7-4 7-2 0-2-3 2-7M10 12c-4 0-7-1-7-4 0-2 3-2 7 2"/></symbol>
   <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 8.8a15 15 0 0 1 20 0M5 12.9a10 10 0 0 1 14 0M8.5 16.4a5 5 0 0 1 7 0M12 20h.01"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
-  <symbol id="i-spool" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 3.5s6 6.4 6 10.5a6 6 0 0 1-12 0c0-4.1 6-10.5 6-10.5z"/></symbol>
   <symbol id="i-clock-alert" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9M12 7v5l3 2M19 3v4M19 10.5v.01"/></symbol>
 </svg>
@@ -988,8 +987,8 @@ function createTile(p) {
     detPending: false, detError: "", aiOpen: false,
     // Only the newest command may update the tile after an emergency stop.
     ctlPending: null, ctlError: "",
-    // The last sent command until a report shows its effect; see settleCommand.
-    expect: null, confirmStop: false,
+    // Sent commands by action until a report shows their effect; see settleCommands.
+    expects: new Map(), confirmStop: false,
     // Archived preview state: the metadata serialization that last built
     // the archive DOM, whether that DOM carries visible facts, and the
     // ready-image episode (key, currently assigned URL, failed URL,
@@ -1050,18 +1049,22 @@ function createTile(p) {
   t.r.aiClose.addEventListener("click", () => showAI(false));
   t.r.aiToggle.addEventListener("click", () => toggleDetection(t));
   t.r.ctlLight.addEventListener("click", () => {
-    if (busyAction(t) !== "light") sendControl(t, { action: "light", on: t.data.chamber_light !== "on" });
+    if (!isBusy(t, "light")) sendControl(t, { action: "light", on: t.data.chamber_light !== "on" });
   });
   t.r.ctlPause.addEventListener("click", () => {
-    if (!["pause", "resume"].includes(busyAction(t))) sendControl(t, { action: t.r.ctlPause.dataset.action });
+    if (!isBusy(t, "pause") && !isBusy(t, "resume")) sendControl(t, { action: t.r.ctlPause.dataset.action });
   });
   // A stopped print cannot be resumed, so Stop asks once before it sends.
   const askStop = on => {
     t.confirmStop = on;
+    if (on) t.aiOpen = false;
     renderTile(t);
     (on ? t.r.stopNo : t.r.ctlStop).focus();
   };
-  t.r.ctlStop.addEventListener("click", () => askStop(true));
+  // Stop stays available while its effect is unconfirmed, so it can be resent.
+  t.r.ctlStop.addEventListener("click", () => {
+    if (t.ctlPending?.action !== "stop") askStop(true);
+  });
   t.r.stopNo.addEventListener("click", () => askStop(false));
   t.r.stopYes.addEventListener("click", () => {
     askStop(false);
@@ -1979,7 +1982,8 @@ const CONFIRMS = {
   resume: b => b !== "paused",
   stop: b => !isActive(b) && b !== "preparing",
   light: (b, p, sent) => p.chamber_light === (sent.on ? "on" : "off"),
-  speed: (b, p, sent) => p.speed_profile === sent.profile,
+  // A print that has ended no longer has a speed to confirm.
+  speed: (b, p, sent) => p.speed_profile === sent.profile || !isActive(b),
 };
 const BUSY_WORDS = { pause: "Pausing", resume: "Resuming", stop: "Stopping" };
 // commandName names one control request in messages.
@@ -1988,23 +1992,24 @@ function commandName(sent) {
     : sent.action === "speed" ? `Speed ${SPEEDS.find(sp => sp.key === sent.profile)?.label}`
     : sent.action[0].toUpperCase() + sent.action.slice(1);
 }
-// busyAction is the command in flight or still waiting for its effect.
-function busyAction(t) {
-  return t.ctlPending?.action ?? (t.expect && !t.expect.late ? t.expect.sent.action : "");
+// isBusy reports a command in flight or still waiting for its effect.
+function isBusy(t, action) {
+  return t.ctlPending?.action === action || t.expects.get(action)?.late === false;
 }
-// settleCommand compares each new report with the last sent command. The
-// command clears once the printer shows its effect, and a missing effect
-// becomes a visible error.
-function settleCommand(t) {
-  const e = t.expect;
-  if (!e) return;
-  if (t.data.connected && CONFIRMS[e.sent.action](bucket(t.data), t.data, e.sent)) {
-    t.expect = null;
-    if (e.late) t.ctlError = "";
-  } else if (!e.late && Date.now() > e.until) {
-    e.late = true;
-    t.ctlError = `${commandName(e.sent)} sent, but the printer has not confirmed it. Check the printer.`;
-    announce(`${nameOf(t)}: ${t.ctlError}`);
+// lateText is the alert for a command whose effect never showed.
+function lateText(sent) {
+  return `${commandName(sent)} sent, but the printer has not confirmed it. Check the printer.`;
+}
+// settleCommands compares each new report with the sent commands. A command
+// clears once the printer shows its effect, and a missing effect becomes an
+// alert.
+function settleCommands(t) {
+  for (const [action, e] of t.expects) {
+    if (t.data.connected && CONFIRMS[action](bucket(t.data), t.data, e.sent)) t.expects.delete(action);
+    else if (!e.late && Date.now() > e.until) {
+      e.late = true;
+      announce(`${nameOf(t)}: ${lateText(e.sent)}`);
+    }
   }
 }
 // setControl updates one control's icon and label, with a spinner while busy.
@@ -2016,31 +2021,33 @@ function setControl(el, iconId, label, busy = false) {
 // renderControls shows the controls that the server lists for the printer's
 // current state.
 function renderControls(t, b, d, bd) {
-  const p = t.data, r = t.r, name = nameOf(t), busy = busyAction(t);
+  const p = t.data, r = t.r, name = nameOf(t);
+  // A control can disappear while it has keyboard focus.
+  const focused = [r.ctlBar, r.stopAsk, r.aiAsk].some(el => el.contains(document.activeElement)) ? document.activeElement : null;
   const controls = Array.isArray(p.controls) ? p.controls : [];
   const pauseAction = controls.includes("pause") ? "pause" : controls.includes("resume") ? "resume" : "";
   r.ctlPause.hidden = !pauseAction;
   if (pauseAction) {
-    const pausing = busy === "pause" || busy === "resume";
+    const pausing = ["pause", "resume"].find(action => isBusy(t, action));
     r.ctlPause.dataset.action = pauseAction;
     r.ctlPause.classList.toggle("resume", pauseAction === "resume");
     setControl(r.ctlPause, pauseAction === "resume" ? "i-play" : "i-pause",
-      pausing ? BUSY_WORDS[busy] : pauseAction === "resume" ? "Resume" : "Pause", pausing);
+      pausing ? BUSY_WORDS[pausing] : pauseAction === "resume" ? "Resume" : "Pause", !!pausing);
     r.ctlPause.setAttribute("aria-label", `${r.ctlPause.textContent.trim()} print on ${name}`);
   }
 
   const lightOn = p.chamber_light === "on";
   r.ctlLight.hidden = !controls.includes("light");
-  setControl(r.ctlLight, lightOn ? "i-light" : "i-light-off", "Light", busy === "light");
+  setControl(r.ctlLight, lightOn ? "i-light" : "i-light-off", "Light", isBusy(t, "light"));
   r.ctlLight.setAttribute("aria-pressed", String(lightOn));
   r.ctlLight.setAttribute("aria-label", `Light on ${name}`);
   r.ctlLight.title = lightOn ? "Turn chamber light off" : "Turn chamber light on";
 
   // While a new profile waits for its report, the menu keeps the choice.
-  const wanted = t.ctlPending?.profile ?? (busy === "speed" ? t.expect.sent.profile : p.speed_profile) ?? "";
+  const wanted = t.ctlPending?.profile ?? (isBusy(t, "speed") ? t.expects.get("speed").sent.profile : p.speed_profile) ?? "";
   r.ctlSpeed.hidden = !controls.includes("speed");
   if (r.speedSelect.value !== wanted) r.speedSelect.value = wanted;
-  setControl(r.ctlSpeed, "i-speed", SPEEDS.find(sp => sp.key === wanted)?.label ?? "Speed", busy === "speed");
+  setControl(r.ctlSpeed, "i-speed", SPEEDS.find(sp => sp.key === wanted)?.label ?? "Speed", isBusy(t, "speed"));
   r.speedSelect.setAttribute("aria-label", `Print speed on ${name}`);
   r.ctlSpeed.title = "Print speed";
 
@@ -2068,12 +2075,14 @@ function renderControls(t, b, d, bd) {
   const running = isActive(b) || b === "preparing";
   r.ctlStop.hidden = !controls.includes("stop") || !running;
   if (r.ctlStop.hidden) t.confirmStop = false;
-  setControl(r.ctlStop, "i-stop", busy === "stop" ? BUSY_WORDS.stop : "Stop", busy === "stop");
+  const stopping = isBusy(t, "stop");
+  setControl(r.ctlStop, "i-stop", stopping ? BUSY_WORDS.stop : "Stop", stopping);
   r.ctlStop.setAttribute("aria-label", `${r.ctlStop.textContent.trim()} print on ${name}`);
   setText(r.stopText, `Stop ${b === "preparing" ? "this print" : `this print at ${Math.round(p.progress || 0)}%`}? A stopped print cannot be resumed.`);
   r.stopAsk.hidden = !t.confirmStop;
   // The question replaces the controls, so a second tap cannot confirm it.
   r.ctlBar.hidden = t.confirmStop;
+  if (focused && !focused.checkVisibility()) r.disclose.focus();
 }
 // renderAlerts lists every active condition. It rebuilds only on a change, so
 // links keep keyboard focus across status polls.
@@ -2123,6 +2132,7 @@ function renderTile(t) {
   // finding: it leads the alerts without changing the tile's alert state.
   const shown = [
     ...(t.ctlError ? [{ severity: "common", text: t.ctlError }] : []),
+    ...[...t.expects.values()].filter(e => e.late).map(e => ({ severity: "common", text: lateText(e.sent) })),
     ...(t.detError ? [{ severity: "common", text: `AI monitoring · ${t.detError}` }] : []),
     ...alerts];
   const d = detectOf(p), bd = detectBadge(d, b);
@@ -2442,7 +2452,6 @@ async function sendControl(t, body) {
   // The fetch can be canceled only until the server dispatches the command.
   const ctrl = new AbortController();
   t.ctlPending = { action: body.action, profile: body.profile, ctrl };
-  t.expect = null;
   t.ctlError = "";
   renderTile(t);
   // Keep this result local until we know it still belongs to the active request.
@@ -2468,7 +2477,10 @@ async function sendControl(t, body) {
   if (t.ctlPending?.ctrl !== ctrl) return;
   t.ctlError = message;
   announce(`${nameOf(t)}: ${message || `${commandName(body)} sent`}`);
-  t.expect = message ? null : { sent: body, until: Date.now() + CONFIRM_MS, late: false };
+  // A stop replaces every open print command, and pause and resume replace each other.
+  const replaced = { stop: ["pause", "resume", "speed"], pause: ["resume"], resume: ["pause"] }[body.action] ?? [];
+  for (const action of [body.action, ...replaced]) t.expects.delete(action);
+  if (!message) t.expects.set(body.action, { sent: body, until: Date.now() + CONFIRM_MS, late: false });
   t.ctlPending = null;
   renderTile(t);
 }
@@ -2666,7 +2678,7 @@ function sync(list) {
     const t = tiles.get(p.serial);
     if (t) {
       t.data = p;
-      settleCommand(t);
+      settleCommands(t);
       changed.add(p.serial);
       if (t.actAll) loadFullActivity(t);
       continue;
