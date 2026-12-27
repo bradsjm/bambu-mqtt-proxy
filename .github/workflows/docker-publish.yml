@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  schedule:
+    - cron: '17 5 * * 0'
 
 permissions:
   contents: read
@@ -38,6 +40,9 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          # Refresh both base images and installed Alpine packages each Sunday.
+          pull: ${{ github.event_name == 'schedule' }}
+          no-cache: ${{ github.event_name == 'schedule' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
