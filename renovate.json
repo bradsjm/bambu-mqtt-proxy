@@ -2,6 +2,8 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "enabledManagers": ["gomod", "github-actions", "dockerfile"],
   "dependencyDashboard": { "enabled": true },
+  "semanticCommits": "enabled",
+  "semanticCommitType": "fix",
   "minimumReleaseAge": "7 days",
   "schedule": ["* * * * 1"],
   "postUpdateOptions": ["gomodTidy"],

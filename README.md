@@ -447,6 +447,8 @@ go build ./cmd/bambu-mqtt-proxy
 docker buildx build --platform linux/amd64,linux/arm64 -t bambu-mqtt-proxy .
 ```
 
+**Releases:** Release Please automates releases from commit subjects on `main`, including squash-merged pull request titles. Use `fix:` for patch releases (Renovate uses `fix(deps):`), `feat:` for minor releases, and `feat!:` or a `BREAKING CHANGE:` footer for major releases. Use `docs:` or `chore:` when a change should not trigger a release. After the required `test` and `docker` checks pass, the release pull request auto-merges, updates `CHANGELOG.md`, and creates GitHub release `vX.Y.Z`. The Docker workflow publishes tag `X.Y.Z` for each release and `latest` from `main`.
+
 <details>
 <summary><b>Capturing printer-report replay fixtures (<code>tools/capturereports</code>)</b></summary>
 
