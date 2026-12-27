@@ -125,6 +125,8 @@ CI runs the formatting check, `go vet ./...`, and `go test -race -p 1 ./...` on 
 
 **Browser Support:** The camera wall targets current evergreen browsers (latest Chrome, Edge, Firefox, and Safari, including iOS Safari). Use current web platform features natively without polyfills or legacy fallbacks. APIs a browser gates on context, such as Screen Wake Lock (secure origins only) or Fullscreen (unavailable on iPhone), must be feature-detected and degrade by hiding or disabling the control.
 
+**Commits and Releases:** Use Conventional Commits for commits on `main` and for pull request titles that squash-merge to `main`. Release Please reads commit subjects on `main` to automate releases. Use `fix:` for patch releases (Renovate uses `fix(deps):`), `feat:` for minor releases, and `feat!:` or a `BREAKING CHANGE:` footer for major releases. Use `docs:` or `chore:` when a change must not trigger a release.
+
 ## User Information and Diagnostic Logging
 
 These rules apply to all code. Fix code that breaks them when you change it.
