@@ -87,9 +87,11 @@ func TestConcurrentTrips(t *testing.T) {
 			s.check(t.Context(), p)
 		}
 		synctest.Wait()
+		mu.Lock()
 		if calls["S1"] != 2 || calls["S2"] != 2 || calls["plug1"] != 1 || calls["plug2"] != 1 || len(calls) != 4 {
 			t.Errorf("while S1 is blocked: %v", calls)
 		}
+		mu.Unlock()
 		close(release)
 		s.responses.Wait()
 		if calls["alert-S1"] != 1 || calls["alert-S2"] != 1 {
