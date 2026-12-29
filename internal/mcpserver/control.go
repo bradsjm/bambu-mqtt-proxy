@@ -104,7 +104,7 @@ func (s *Server) doControl(serial string, req control.Request) (*mcp.CallToolRes
 	out := ControlOut{Serial: serial, Action: req.Action}
 	if _, known := s.printers[serial]; !known {
 		out.Error = toolErr(module.CodeUnknownSerial, "serial is not configured: "+serial)
-		return errorResult(), out, nil
+		return module.ErrorResult(out)
 	}
 	if _, err := s.control.Do(serial, mcpOrigin, req); err != nil {
 		code := module.CodeCommandFailed
@@ -115,7 +115,7 @@ func (s *Server) doControl(serial string, req control.Request) (*mcp.CallToolRes
 			code = errUpstreamUnavailable
 		}
 		out.Error = toolErr(code, err.Error())
-		return errorResult(), out, nil
+		return module.ErrorResult(out)
 	}
 	return s.controlSent(out)
 }

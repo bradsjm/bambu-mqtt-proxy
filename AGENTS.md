@@ -73,7 +73,7 @@ The `notification` module maps activity kinds that other modules record (`ai_*`,
 
 ### Module tests
 
-- Test module MCP tools through a real `mcp.Server` with in-memory transports, so the SDK validates every output. See `internal/detection/mcp_test.go`.
+- Test module MCP tools through a real `mcp.Server` with in-memory transports. The SDK validates success outputs, not error outputs. Use `mcptest.CheckError` to validate error outputs against the tool's advertised output schema and check the JSON text fallback. See `internal/detection/mcp_test.go`.
 - When a module adds or removes a tool, update `TestModuleMCPWiring` in `cmd/bambu-mqtt-proxy/preview_wiring_test.go`.
 
 ## Printer MQTT Contract

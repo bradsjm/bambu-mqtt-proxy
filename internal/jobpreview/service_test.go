@@ -256,7 +256,8 @@ func TestKeyChangeAndMCP(t *testing.T) {
 		}
 		out := mcptest.Decode[JobPreviewOut](t, result)
 		if serial == "unknown" {
-			if !result.IsError || out.Error == nil {
+			mcptest.CheckError(t, cs, "get_job_preview", result)
+			if out.Error == nil {
 				t.Fatal("unknown serial accepted")
 			}
 			continue

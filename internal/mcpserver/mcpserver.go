@@ -87,7 +87,7 @@ type Server struct {
 	control ControlService
 	// now provides the camera age clock.
 	now func() time.Time
-	// srv registers tools and validates their outputs.
+	// srv registers tools and validates successful outputs.
 	srv *mcp.Server
 	// handler serves Streamable HTTP.
 	handler *mcp.StreamableHTTPHandler

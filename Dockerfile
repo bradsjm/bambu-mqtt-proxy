@@ -2,7 +2,7 @@
 # Multi-arch: docker buildx build --platform linux/amd64,linux/arm64 -t bambu-mqtt-proxy .
 # Go cross-compiles in the build stage, so no QEMU emulation is required.
 
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -12,7 +12,7 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/bambu-mqtt-proxy ./cmd/bambu-mqtt-proxy
 
-FROM alpine:3.22
+FROM alpine:3.25
 RUN addgroup -S proxy && adduser -S -G proxy proxy \
     && apk add --no-cache ca-certificates ffmpeg \
     && mkdir /config && chown proxy:proxy /config
