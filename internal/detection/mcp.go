@@ -51,7 +51,7 @@ func (e *Engine) registerMCP(srv *mcp.Server) {
 		status, ok := e.DetectionStatus(in.Serial).(*Status)
 		if !ok || status == nil {
 			out.Error = &module.ToolError{Code: module.CodeUnknownSerial, Message: "serial is not configured: " + in.Serial}
-			return errorResult(), out, nil
+			return module.ErrorResult(out)
 		}
 		fresh, err := e.SetDetectionEnabled(in.Serial, in.Enabled, status.SessionID)
 		if err != nil {
@@ -63,7 +63,7 @@ func (e *Engine) registerMCP(srv *mcp.Server) {
 				code = CodeNoPrintSession
 			}
 			out.Error = &module.ToolError{Code: code, Message: err.Error()}
-			return errorResult(), out, nil
+			return module.ErrorResult(out)
 		}
 		if st, isStatus := fresh.(*Status); isStatus {
 			out.Detection = st
@@ -85,9 +85,6 @@ func textFor(serial string, enabled bool, st *Status) string {
 	}
 	return line
 }
-
-// errorResult builds a tool result that carries only the structured error.
-func errorResult() *mcp.CallToolResult { return &mcp.CallToolResult{IsError: true} }
 
 // textResult builds a successful tool result with one text line.
 func textResult(text string) *mcp.CallToolResult {

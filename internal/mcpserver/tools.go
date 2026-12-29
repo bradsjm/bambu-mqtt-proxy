@@ -90,12 +90,6 @@ func toolErr(code, message string) *module.ToolError {
 	return &module.ToolError{Code: code, Message: message}
 }
 
-// errorResult flags the call result as an error for clients that honor
-// IsError, while the structured payload still carries the typed output.
-func errorResult() *mcp.CallToolResult {
-	return &mcp.CallToolResult{IsError: true}
-}
-
 // toolListPrinters reads the configured fleet from the store.
 func (s *Server) toolListPrinters(_ context.Context, _ *mcp.CallToolRequest, _ ListPrintersIn) (*mcp.CallToolResult, ListPrintersOut, error) {
 	views := s.state.Views()
@@ -111,7 +105,7 @@ func (s *Server) toolGetPrinterState(_ context.Context, _ *mcp.CallToolRequest, 
 	out := GetPrinterStateOut{Serial: in.Serial, State: state}
 	if !ok {
 		out.Error = toolErr(module.CodeUnknownSerial, "serial is not configured: "+in.Serial)
-		return errorResult(), out, nil
+		return module.ErrorResult(out)
 	}
 	return shortText(nil, "printer state for "+in.Serial), out, nil
 }
@@ -119,24 +113,24 @@ func (s *Server) toolGetPrinterState(_ context.Context, _ *mcp.CallToolRequest, 
 // toolGetCameraSnapshot captures one bounded, fresh-enough chamber image.
 func (s *Server) toolGetCameraSnapshot(ctx context.Context, _ *mcp.CallToolRequest, in GetCameraSnapshotIn) (*mcp.CallToolResult, CameraSnapshotOut, error) {
 	if _, known := s.printers[in.Serial]; !known {
-		return errorResult(), CameraSnapshotOut{
+		return module.ErrorResult(CameraSnapshotOut{
 			Serial: in.Serial,
 			Error:  toolErr(module.CodeUnknownSerial, "serial is not configured: "+in.Serial),
-		}, nil
+		})
 	}
 	if s.cams == nil {
-		return errorResult(), CameraSnapshotOut{
+		return module.ErrorResult(CameraSnapshotOut{
 			Serial: in.Serial,
 			Error:  toolErr(errCameraDisabled, "the camera feature is disabled by configuration"),
-		}, nil
+		})
 	}
 	frame, failure := s.captureFrame(ctx, in.Serial, in.MaxAgeSeconds)
 	if failure != nil {
-		return errorResult(), CameraSnapshotOut{
+		return module.ErrorResult(CameraSnapshotOut{
 			Serial:        in.Serial,
 			MaxAgeSeconds: in.MaxAgeSeconds,
 			Error:         toolErr(failure.code, failure.message),
-		}, nil
+		})
 	}
 	out := CameraSnapshotOut{
 		Serial:        in.Serial,
@@ -220,7 +214,7 @@ func (s *Server) toolWatchPrinter(ctx context.Context, _ *mcp.CallToolRequest, i
 	out := WatchPrinterOut{Serial: in.Serial, AfterID: in.AfterID, Events: []activity.Entry{}}
 	if _, ok := s.printers[in.Serial]; !ok {
 		out.Error = toolErr(module.CodeUnknownSerial, "serial is not configured: "+in.Serial)
-		return errorResult(), out, nil
+		return module.ErrorResult(out)
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(in.TimeoutSeconds)*time.Second)
 	defer cancel()

@@ -1,8 +1,7 @@
 package detection
 
 // Wire-level tests for the set_ai_monitoring module tool. They drive a real
-// mcp.Server through the SDK in-memory transports, so the SDK validates the
-// input and output schemas and decodes the structured content.
+// mcp.Server through the SDK in-memory transports.
 
 import (
 	"context"
@@ -60,9 +59,7 @@ func TestSetAIMonitoringUnknownSerial(t *testing.T) {
 	e, _ := newEngineMCP(t)
 	client := connectDetectionMCP(t, e)
 	res := callAIMonitoring(t, client, "NOPE", false)
-	if !res.IsError {
-		t.Fatalf("unknown serial not flagged error: %+v", res)
-	}
+	mcptest.CheckError(t, client, "set_ai_monitoring", res)
 	out := mcptest.Decode[AIMonitoringOut](t, res)
 	if out.Error == nil || out.Error.Code != module.CodeUnknownSerial {
 		t.Fatalf("unknown serial output = %+v", out)

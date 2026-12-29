@@ -1,6 +1,8 @@
 package module
 
 import (
+	"encoding/json"
+
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -25,6 +27,21 @@ type ToolError struct {
 
 // Error returns the message so a ToolError can travel as a Go error.
 func (e *ToolError) Error() string { return e.Message }
+
+// ErrorResult preserves typed failures for structured and text-only MCP clients.
+// SDK 1.9 skips its normal output encoding when IsError is set.
+func ErrorResult[T any](out T) (*mcp.CallToolResult, T, error) {
+	// Encode the complete output once for both representations.
+	payload, err := json.Marshal(out)
+	if err != nil {
+		return nil, out, err
+	}
+	return &mcp.CallToolResult{
+		IsError:           true,
+		StructuredContent: json.RawMessage(payload),
+		Content:           []mcp.Content{&mcp.TextContent{Text: string(payload)}},
+	}, out, nil
+}
 
 // ReadOnly builds the annotations of a tool that only reads cached state.
 func ReadOnly(title string) *mcp.ToolAnnotations {

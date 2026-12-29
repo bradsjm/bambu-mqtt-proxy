@@ -56,7 +56,7 @@ func connectTools(t *testing.T, s *Server) *mcp.ClientSession {
 	return mcptest.Connect(t, context.Background(), s.srv)
 }
 
-// callTool calls a tool and requires SDK input and output validation to pass.
+// callTool calls a tool through the in-memory SDK client.
 func callTool(t *testing.T, c *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -170,16 +170,18 @@ func TestToolErrors(t *testing.T) {
 			args["profile"] = "standard"
 		}
 		res := callTool(t, c, name, args)
+		mcptest.CheckError(t, c, name, res)
 		out := mcptest.Decode[struct {
 			Error *module.ToolError `json:"error"`
 		}](t, res)
-		if !res.IsError || out.Error == nil || out.Error.Code != module.CodeUnknownSerial {
+		if out.Error == nil || out.Error.Code != module.CodeUnknownSerial {
 			t.Fatalf("%s: %+v", name, out)
 		}
 	}
 	res := callTool(t, c, "pause_print", map[string]any{"serial": "S1"})
+	mcptest.CheckError(t, c, "pause_print", res)
 	out := mcptest.Decode[ControlOut](t, res)
-	if !res.IsError || out.Error == nil || out.Error.Code != errUpstreamUnavailable {
+	if out.Error == nil || out.Error.Code != errUpstreamUnavailable {
 		t.Fatalf("offline output = %+v", out)
 	}
 }
