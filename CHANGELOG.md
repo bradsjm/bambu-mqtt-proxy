@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/bradsjm/bambu-mqtt-proxy/compare/v1.1.0...v1.1.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** update weekly dependencies ([#7](https://github.com/bradsjm/bambu-mqtt-proxy/issues/7)) ([4790c03](https://github.com/bradsjm/bambu-mqtt-proxy/commit/4790c0307f1563525fbcaa96dae0c0878eef2572))
+
 ## [1.1.0](https://github.com/bradsjm/bambu-mqtt-proxy/compare/v1.0.0...v1.1.0) (2026-12-27)
 
 
