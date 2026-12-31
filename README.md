@@ -225,6 +225,10 @@ Open `http://<host>:8080/config` to edit the YAML file at `-config` (default `ba
 
 ## HTTP Endpoints
 
+To try the pilot, open `/wall-next` with cameras enabled. **Commands affect real printers.** Use **Wall settings** to set panel size, live streams, and snapshot interval. Use `/wall-next?kiosk=1` to hide the toolbar. Return to `/camwall` at any time. The pilot stores its own display preferences in the browser.
+
+To try the controls without sending commands, use the [offline simulator](docs/wall-architecture.md#phase-3-prove-the-frontend-without-a-printer).
+
 Health, camera, and MCP endpoints share one always-on HTTP listener (port `8080` by default). When `camera.enabled: false`, only health, `/config`, activity, and MCP (unless disabled) are served.
 
 | Endpoint | Purpose |
@@ -233,6 +237,7 @@ Health, camera, and MCP endpoints share one always-on HTTP listener (port `8080`
 | `/livez`, `/readyz` | `200 ok` once serving (printer state deliberately excluded so clients stay connected while printers recover) |
 | `/status` | JSON `{"status":"ok","upstreams":{"<serial>":true\|false}}` plus `detection` and `platecheck` sections when active |
 | `/camwall` | Multi-printer camera wall dashboard |
+| `/wall-next` | Pilot wall with live printer controls; select a camera to open Focus |
 | `/camera/status` | Per-printer display state (no credentials), polled every second; includes 20 newest activity entries and `activity_total` |
 | `/camera/{serial}/snapshot` | Single JPEG frame (P1/A1 native; X1/P2S/H2-series converted server-side with FFmpeg) |
 | `/camera/{serial}/stream` | Live multipart MJPEG stream (same model support as snapshot) |

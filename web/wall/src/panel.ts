@@ -1,5 +1,37 @@
 import { findings, gadget, rgb, spools, type Tile } from './modules'
 
+/** The profile names match the control endpoint. */
+export const profiles = ['silent', 'standard', 'sport', 'ludicrous']
+
+/** State associated with just one mounted panel. */
+export type Device = {
+  /** Reported evidence for this serial. */
+  tile: Tile
+  /** Continuity with preceding reports. */
+  history: Observations
+  /** Only the simulator provides a static image. */
+  image?: string
+  /** Commands awaiting a reported effect. */
+  waiting?: string[]
+  /** Request awaiting its response. */
+  pending?: Command
+  /** Latest pending or unsuccessful outcome. */
+  feedback?: string
+}
+/** Requests carry object identity to reject late effects. */
+export type Command = { action: string; profile?: string; token?: string; on?: boolean }
+/** Both entries share the same printer evidence and interaction model. */
+export type Snapshot = {
+  /** Time of the latest accepted status. */
+  now: number
+  /** Devices indexed by real serial. */
+  records: Record<string, Device>
+  /** Distinguish initial loading from an empty fleet. */
+  condition?: string
+  /** The latest status failure, independent of camera health. */
+  error?: string
+}
+
 /** Session history only. Never fill an unseen section from the slicer. */
 export type Observations = {
   /** Color at each observed change, by whole percentage. */
@@ -115,7 +147,7 @@ export function derivePanel(t: Tile, obs: Observations, now: number) {
   // Combine printer and module evidence before selecting the leading issue.
   const issues = findings(t)
   if (unavailable)
-    issues.unshift({
+    issues.splice(issues.filter((issue) => issue.rank === 0).length, 0, {
       rank: 1,
       text:
         unavailable === 'Offline'
@@ -179,7 +211,11 @@ export function derivePanel(t: Tile, obs: Observations, now: number) {
   // Most recent live estimate only.
   const left = running && !unavailable ? t.remaining_minutes : undefined
   // Never expose commands from stale snapshots.
-  const controls = unavailable ? [] : t.controls
+  const controls = unavailable
+    ? []
+    : running || preparing || state === 'Paused'
+      ? t.controls
+      : t.controls.filter((action) => action !== 'stop')
   // An ordinary pause is reversible; resolving a finding opens details first.
   const action =
     issues.some((i) => i.rank <= 3) && !unavailable

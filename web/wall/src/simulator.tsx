@@ -2,7 +2,8 @@ import { render } from 'preact'
 import { useEffect, useReducer, useState } from 'preact/hooks'
 import { App } from './App'
 import { Icon } from './PrinterPanel'
-import { steps, conditions, command, sample, type Command, type Fleet } from './fixtures'
+import { steps, conditions, command, sample, type Fleet } from './fixtures'
+import type { Command } from './panel'
 
 /** A seek replaces the recorded evidence and invalidates earlier simulated replies. */
 type Event = { step: number; condition: string } | { serial: string; request: Command; reply?: boolean }

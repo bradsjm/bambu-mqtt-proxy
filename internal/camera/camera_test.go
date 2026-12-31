@@ -4,10 +4,14 @@
 // that starts capture and never returns. Normal control requests do not
 // cover cancellation before dispatch. A decoded camera address can still
 // lose its scope when constructing the FFmpeg input with escaped credentials.
+// Status alone cannot detect a pilot that shares a validator with the
+// legacy page, loads simulator data or serves a different compressed body.
 package camera
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -344,8 +348,8 @@ func TestStreamWritesMultipart(t *testing.T) {
 	}
 }
 
-// TestCamWallRoutesServeEmbeddedWall asserts that /camwall serves the
-// embedded wall, /overlay is gone, and /camera/status carries display state.
+// TestCamWallRoutesServeEmbeddedWall checks both embedded pages, their validators,
+// the removal of /overlay and the shared display state.
 func TestCamWallRoutesServeEmbeddedWall(t *testing.T) {
 	printers := []config.Printer{
 		{
@@ -426,6 +430,41 @@ func TestCamWallRoutesServeEmbeddedWall(t *testing.T) {
 		if iconResp.Code != http.StatusOK || iconResp.Header().Get("Content-Type") != want || iconResp.Body.Len() == 0 {
 			t.Errorf("GET %s = %d %q (%d bytes), want 200 %q", path, iconResp.Code, iconResp.Header().Get("Content-Type"), iconResp.Body.Len(), want)
 		}
+	}
+
+	pilot := func(method, encoding, validator string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/wall-next", nil)
+		req.Header.Set("Accept-Encoding", encoding)
+		req.Header.Set("If-None-Match", validator)
+		resp := httptest.NewRecorder()
+		mux.ServeHTTP(resp, req)
+		return resp
+	}
+	page := pilot(http.MethodGet, "", wallResp.Header().Get("ETag"))
+	tag := page.Header().Get("ETag")
+	if page.Code != http.StatusOK || !strings.HasPrefix(tag, "W/") || page.Header().Get("Vary") != "Accept-Encoding" ||
+		page.Header().Get("Cache-Control") != "no-cache" || !strings.HasPrefix(page.Header().Get("Content-Type"), "text/html") ||
+		!strings.Contains(page.Body.String(), "/camera/status") || strings.Contains(page.Body.String(), "SIM-ATLAS") {
+		t.Fatalf("pilot response: %d %v", page.Code, page.Header())
+	}
+	for _, encoding := range []string{"", "gzip"} {
+		head := pilot(http.MethodHead, encoding, "")
+		if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Encoding") != encoding || head.Header().Get("ETag") != tag {
+			t.Errorf("pilot HEAD: %d %v", head.Code, head.Header())
+		}
+		cached := pilot(http.MethodGet, encoding, tag)
+		if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 {
+			t.Errorf("conditional pilot GET: %d, %d bytes", cached.Code, cached.Body.Len())
+		}
+	}
+	compressed := pilot(http.MethodGet, "gzip", "")
+	reader, err := gzip.NewReader(compressed.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if decoded, err := io.ReadAll(reader); err != nil || !bytes.Equal(decoded, page.Body.Bytes()) {
+		t.Fatalf("pilot gzip did not match plain response: %v", err)
 	}
 
 	overlayResp := httptest.NewRecorder()

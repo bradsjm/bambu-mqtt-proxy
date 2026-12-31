@@ -9,6 +9,24 @@ permissions:
   contents: read
 
 jobs:
+  wall:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web/wall
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test src
+      - run: bun run build
+      - run: git diff --exit-code -- ../../internal/camera/wall-next.html
+      - run: bun run playwright install --with-deps chromium firefox webkit
+      - run: bun run test:browser
+
   test:
     runs-on: ubuntu-latest
     steps:

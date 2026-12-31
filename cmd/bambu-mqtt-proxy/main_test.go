@@ -1,5 +1,7 @@
 // Startup must distinguish a missing file from a read error and route to a
 // mounted page. A working status endpoint alone does not prove either.
+// Renderer tests cannot catch a wall registered while cameras are off or
+// configuration is invalid. Both modes must keep both wall routes absent.
 package main
 
 import (
@@ -372,7 +374,22 @@ func TestStartupFailureServesConfigPageWithError(t *testing.T) {
 	if !probeOK(url + "/livez") {
 		t.Fatal("/livez does not serve in the failure mode")
 	}
+	checkWallsAbsent(t, url)
 	c.stop(t)
+}
+
+func TestWallsRequireCamera(t *testing.T) {
+	checkWallsAbsent(t, contractServe(t, "01P00AWALLTEST", false, ""))
+}
+
+func checkWallsAbsent(t *testing.T, url string) {
+	t.Helper()
+	for _, path := range []string{"/camwall", "/wall-next"} {
+		code, _ := contractRequest(t, 3*time.Second, http.MethodGet, url+path, "", "")
+		if code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", path, code)
+		}
+	}
 }
 
 func resolvedDetection(t *testing.T, cfg *config.Config) detection.Settings {

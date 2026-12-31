@@ -1,5 +1,5 @@
-import { useId } from 'preact/hooks'
-import { frame, profiles, type Sample, type Command } from './fixtures'
+import { useId, useState } from 'preact/hooks'
+import { profiles, type Device, type Command } from './panel'
 import { rgb, spools } from './modules'
 import { clock, duration, value, type Panel } from './panel'
 
@@ -12,12 +12,31 @@ export function Icon({ name }: { name: string }) {
   )
 }
 
+/** Ignore errors belonging to a retired preview URL. */
+export function Preview({ src, compact }: { src: string; compact?: boolean }) {
+  // A versioned source changes when the archive changes.
+  const [failed, fail] = useState('')
+  return failed === src ? (
+    <span>Preview unavailable</span>
+  ) : (
+    <img
+      key={src}
+      class={compact ? 'preview' : undefined}
+      alt={compact ? '' : 'Sliced model'}
+      src={src}
+      onError={() => fail(src)}
+    />
+  )
+}
+
 /** A single full-size hit target keeps the camera node stable in Focus. */
-function Camera({ p, image, open, focus }: { p: Panel; image: string; open: () => void; focus: boolean }) {
+function Camera({ p, image, open, focus }: { p: Panel; image?: string; open: () => void; focus: boolean }) {
   // The reported identity and job never come from the camera fixture.
   const { t, status, progress } = p
   // Describe the frame with its visible evidence, independently of the action name.
   const id = useId()
+  // Live streams and stills share the same image element.
+  const live = image === undefined
   // Last-frame age is meaningful only for a retained frame.
   const retained = (status === 'Offline' || status === 'Stale') && image
   return (
@@ -27,8 +46,13 @@ function Camera({ p, image, open, focus }: { p: Panel; image: string; open: () =
       aria-label={(focus ? 'Show job for ' : 'Focus on ') + t.name}
       aria-describedby={id + '-caps ' + id + '-foot' + (!image || retained ? ' ' + id + '-frame' : '')}
     >
-      {image ? (
-        <img alt="" src={frame(image)} decoding="sync" />
+      {live ? (
+        <>
+          <img alt="" data-feed="" hidden decoding="async" />
+          <span id={id + '-frame'} class="age feedNote" />
+        </>
+      ) : image ? (
+        <img alt="" src={image} decoding="sync" />
       ) : (
         <span id={id + '-frame'}>{t.camera_reason ?? 'No frame available'}</span>
       )}
@@ -90,7 +114,7 @@ function Edge({ p }: { p: Panel }) {
 function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => void; feedback?: string }) {
   // Require current archive evidence before showing a planned surface.
   const { t, state, context, issues } = p
-  if (issues.length && (!feedback || issues[0].rank <= 3))
+  if (issues.length)
     return (
       <div class="band">
         <button class={'issue ' + (issues[0].rank <= 3 ? 'urgent' : '')} onClick={openIssue}>
@@ -149,7 +173,9 @@ function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => vo
   if (state === 'Job check')
     return (
       <div class="band gap-2">
-        <img class="preview" alt="" src={frame('render')} />
+        {t.jobpreview?.job_preview.status === 'ready' && t.jobpreview.job_preview.image_url && (
+          <Preview compact src={t.jobpreview.job_preview.image_url} />
+        )}
         Required surface · {context ?? '—'}
       </div>
     )
@@ -207,12 +233,14 @@ export type PanelProps = {
   /** View model for one serial. */
   p: Panel
   /** Transient request state and image. */
-  record: Sample
+  record: Device
+  /** Live activity endpoint, absent in the offline entry. */
+  history?: typeof import('./live').history
   /** Whether the panel is expanded. */
   focus: boolean
   /** Open the selected job or current issue. */
   open: (kind: 'camera' | 'job' | 'issue' | 'stop') => void
-  /** Send one local action. */
+  /** Send one action for this serial. */
   send: (c: Command) => void
 }
 
@@ -222,13 +250,15 @@ function Actions({ p, record, open, send }: PanelProps) {
   const { t, action, controls } = p
   // The lamp indicates reported state, not the last click.
   const on = t.chamber_light === 'on'
+  // An acknowledgement does not unlock the same action until a report or its deadline.
+  const busy = (name: string) => !!record.pending || record.waiting?.includes(name)
   // A pending command cannot block access to inspection.
   const detail = action === 'Details' || action === 'How to fix'
   return (
     <div class="actions">
       <button
         class="primary"
-        disabled={!detail && (!!record.pending || !controls.includes(action.toLowerCase()))}
+        disabled={!detail && (busy(action.toLowerCase()) || !controls.includes(action.toLowerCase()))}
         onClick={() =>
           detail ? open(action === 'Details' ? 'job' : 'issue') : send({ action: action.toLowerCase() })
         }
@@ -246,22 +276,44 @@ function Actions({ p, record, open, send }: PanelProps) {
         />
         {action}
       </button>
-      <button
-        aria-label={t.name + ' light'}
-        aria-pressed={on}
-        disabled={!!record.pending || !controls.includes('light')}
-        onClick={() => send({ action: 'light' })}
-      >
-        <Icon name="lightbulb" />
-        <span>Light</span>
-      </button>
+      {!on && t.chamber_light !== 'off' ? (
+        <label class="speed">
+          <Icon name="lightbulb" />
+          <span>{t.chamber_light === 'flashing' ? 'Flashing' : 'Light'}</span>
+          <select
+            aria-label={t.name + ' light'}
+            value=""
+            disabled={busy('light') || !controls.includes('light')}
+            onChange={(e) => {
+              send({ action: 'light', on: e.currentTarget.value === 'on' })
+              e.currentTarget.value = ''
+            }}
+          >
+            <option value="" disabled>
+              {t.chamber_light === 'flashing' ? 'Flashing' : 'Light'}
+            </option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+      ) : (
+        <button
+          aria-label={t.name + ' light'}
+          aria-pressed={on}
+          disabled={busy('light') || !controls.includes('light')}
+          onClick={() => send({ action: 'light', on: !on })}
+        >
+          <Icon name="lightbulb" />
+          <span>Light</span>
+        </button>
+      )}
       <label class="speed">
         <Icon name="gauge" />
         <span class="capitalize">{t.speed_profile ?? 'Speed'}</span>
         <select
           aria-label={t.name + ' speed'}
           value={t.speed_profile ?? ''}
-          disabled={!!record.pending || !controls.includes('speed')}
+          disabled={busy('speed') || !controls.includes('speed')}
           onChange={(e) => send({ action: 'speed', profile: e.currentTarget.value })}
         >
           {!t.speed_profile && (
@@ -307,7 +359,11 @@ export function PrinterPanel(props: PanelProps) {
           </span>
           <button
             class="danger"
-            disabled={!p.controls.includes('stop') || record.pending?.action === 'stop'}
+            disabled={
+              !p.controls.includes('stop') ||
+              record.pending?.action === 'stop' ||
+              record.waiting?.includes('stop')
+            }
             onClick={() => open('stop')}
           >
             <Icon name="stop" />

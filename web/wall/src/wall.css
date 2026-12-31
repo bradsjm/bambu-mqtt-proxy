@@ -58,7 +58,7 @@ select:hover,
 }
 button:disabled,
 select:disabled,
-.speed:has(:disabled) {
+.speed:has(select:disabled) {
   opacity: 0.64;
   cursor: default;
 }
@@ -335,6 +335,16 @@ article {
   opacity: 0.46;
   filter: grayscale(1);
 }
+.feedNote:empty {
+  display: none;
+}
+.feedNote {
+  max-width: calc(100% - 20px);
+  overflow-wrap: anywhere;
+}
+.camera .old {
+  opacity: 0.46;
+}
 .age {
   position: absolute;
   top: 48%;
@@ -416,6 +426,10 @@ article {
   min-height: var(--band);
   font-weight: 630;
   text-align: center;
+}
+.band.justify-between > span:last-child {
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .band.justify-between {
   justify-content: space-between;
@@ -524,6 +538,7 @@ progress {
   color: white;
 }
 .issue {
+  overflow-wrap: anywhere;
   width: 100%;
   font-size: 0.78rem;
   background: #ffdf91;
@@ -534,6 +549,64 @@ progress {
 .urgent {
   background: var(--red);
   color: white;
+}
+.notices {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.emergency {
+  max-height: 40dvh;
+  overflow: auto;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.connection {
+  background: #ffdf91;
+  color: var(--ink);
+  border-radius: 12px;
+  padding: 10px;
+  max-height: 25dvh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.settings label,
+.settings button,
+.settings a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  width: 100%;
+}
+.settings select {
+  flex-shrink: 0;
+}
+.settings label {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.settings select,
+.settings button {
+  background: var(--soft);
+}
+.settings button {
+  justify-content: center;
+  margin-top: 8px;
+}
+a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  text-decoration: underline;
+}
+.settings input {
+  min-width: 24px;
+  min-height: 24px;
+}
+.gridwall:not(:has(.grip)) .identity {
+  padding-left: 12px;
 }
 .emergency,
 dialog .urgent:not(button) {
@@ -693,6 +766,14 @@ dialog {
   margin: auto;
   padding: 20px;
 }
+dialog[open]:has(.issueBody) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.issueBody {
+  overflow-y: auto;
+}
 dialog::backdrop {
   background: #11182090;
 }
@@ -728,7 +809,7 @@ dialog button {
   .actions {
     grid-template-columns: minmax(0, 1fr) 44px minmax(106px, 1fr);
   }
-  .actions button[aria-pressed] span {
+  .actions > :nth-child(2) span {
     display: none;
   }
   .actions > * {
@@ -757,6 +838,7 @@ dialog button {
   }
   .focused .camera {
     aspect-ratio: 16/9;
+    max-height: max(12rem, calc(100dvh - 20rem));
   }
 }
 @media (width<656px) {
@@ -797,6 +879,9 @@ dialog button {
 }
 /* Keep enlarged text legible even when the card cannot get wider. */
 @container (width < 17rem) {
+  .focused .camera {
+    max-height: none;
+  }
   [role='tablist'] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

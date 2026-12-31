@@ -27,10 +27,10 @@ type Display = {
   /** Conditions independent of printer motion. */
   alerts?: { text: string; severity: string }[]
   /** Module detail rows. */
-  panel?: { title: string; rows: { label: string; value: string }[] }
+  panel?: { title: string; rows: { label: string; value: string; section?: string; note?: string }[] }
 }
 
-/** The status fields exercised by this simulation, not a live response validator. */
+/** Normalized printer evidence shared by the live and recorded entries. */
 export type Tile = {
   /** Stable printer identity. */
   serial: string
@@ -119,7 +119,11 @@ export type Tile = {
   ams?: { id: number; temp?: number; humidity?: number; slots: Slot[] }[]
   /** External feed, when present. */
   ext_spool?: Slot
-  /** Paged history is simulated locally. */
+  /** Most recent camera frame identity. */
+  frame_seq?: number
+  /** Total retained events, including the entries beyond the tile. */
+  activity_total?: number
+  /** Newest embedded events. */
   activity: { id: number; time: string; severity: string; message: string; url?: string }[]
   /** Module-owned presentation. */
   modules?: Record<string, Display>
@@ -176,6 +180,8 @@ export type Tile = {
     cutoff: number
     /** Required image clarity. */
     min_clarity: number
+    /** Occupancy probability. */
+    p_occupied?: number
     /** Observed bed clearance score. */
     p_clear?: number
     /** Observed visibility score. */
@@ -188,6 +194,10 @@ export type Tile = {
       reason?: string
       /** Reported pause outcome. */
       pause?: string
+      /** Layer-specific threshold. */
+      cutoff?: number
+      /** Required layer clarity. */
+      min_clarity?: number
       /** Visibility of the first layer. */
       p_assessable?: number
       /** Missing material score, for warnings only. */
@@ -212,7 +222,7 @@ export type Tile = {
       job_name: string
       /** Time the archive was read. */
       retrieved_at?: string
-      /** Local frame key in this simulator. */
+      /** Resolved preview source supplied by the entry. */
       image_url?: string
     }
     /** Optional archive contents. */
@@ -302,12 +312,28 @@ export function findings(t: Tile) {
     issues.push({ text: p.message, rank: p.severity === 'info' ? 6 : p.severity === 'warning' ? 4 : 2 })
   // Keep Gadget intervention and loss of coverage separate.
   const d = t.detection
-  if (d?.pause_state === 'pending' || d?.pause_state === 'unconfirmed')
-    issues.push({ text: 'Gadget pause: ' + d.pause_state, rank: 3 })
-  if (d?.warning && d.enabled && d.state !== 'disabled')
+  // Attention can describe the same pause rather than a second finding.
+  const intervention = d?.pause_state === 'pending' || d?.pause_state === 'unconfirmed'
+  if (intervention)
+    issues.push({ text: 'Gadget pause: ' + d.pause_state + (d.message ? ' · ' + d.message : ''), rank: 3 })
+  else if (d?.pause_state === 'confirmed' && ['PAUSE', 'PAUSED'].includes(t.print_state ?? ''))
+    issues.push({ text: d.message || 'Gadget requested a pause. Inspect the print.', rank: 4 })
+  else if ((d?.warning || d?.state === 'attention') && d.enabled && d.state !== 'disabled')
     issues.push({ text: d.message || 'Gadget flagged the print. Check the camera.', rank: 4 })
-  if (d?.enabled && (d.camera_lost || d.suspended || d.state === 'degraded') && t.print_state === 'RUNNING')
-    issues.push({ text: d.reason || 'Gadget cannot inspect this print. Check the camera.', rank: 5 })
+  if (
+    d &&
+    (d.suspended || (d.enabled && (d.camera_lost || d.state === 'degraded'))) &&
+    ['RUNNING', 'PREPARE', 'SLICING'].includes(t.print_state ?? '')
+  )
+    issues.push({
+      text:
+        d.message ||
+        d.reason?.replaceAll('_', ' ') ||
+        (d.camera_lost
+          ? 'Gadget cannot inspect this print. Check the camera.'
+          : 'Gadget cannot inspect this print.'),
+      rank: 5,
+    })
   if (t.outcome === 'failed' && t.print_state === 'FAILED')
     issues.push({ text: 'Print failed. Inspect the bed.', rank: 2 })
   return issues

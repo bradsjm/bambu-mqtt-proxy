@@ -1,9 +1,9 @@
-import { useState } from 'preact/hooks'
+import { useEffect, useState } from 'preact/hooks'
 import type { ComponentChildren } from 'preact'
-import { frame } from './fixtures'
 import { gadget, rgb, spools, type Tile } from './modules'
 import { clock, duration, value, type Panel } from './panel'
-import type { PanelProps } from './PrinterPanel'
+import { cause } from './live'
+import { Preview, type PanelProps } from './PrinterPanel'
 
 /** Stable order for the tab list and keyboard navigation. */
 export const tabs = ['Job', 'Filament', 'Checks', 'Printer', 'Activity']
@@ -33,7 +33,7 @@ function Job({ p }: { p: Panel }) {
     <>
       <div class="job flex items-center gap-3">
         {preview.status === 'ready' && preview.image_url ? (
-          <img src={frame(preview.image_url)} alt="Sliced model" />
+          <Preview src={preview.image_url} />
         ) : (
           <span>{preview.status}</span>
         )}
@@ -61,8 +61,9 @@ function Job({ p }: { p: Panel }) {
       <Row name="Objects">{meta?.objects?.reduce((n, o) => n + o.count, 0)}</Row>
       <Row name="Planned material">{value(plate?.weight_g, ' g')}</Row>
       {meta?.materials?.map((m) => (
-        <Row key={m.id} name={m.type}>
-          <i class="swatch" style={{ background: rgb({ ...m, loaded: true }) }} /> {m.used_g} g · {m.used_m} m
+        <Row key={m.id} name={m.type ?? '—'}>
+          <i class="swatch" style={{ background: rgb({ ...m, loaded: true }) }} /> {value(m.used_g, ' g')} ·{' '}
+          {value(m.used_m, ' m')}
         </Row>
       ))}
       <details>
@@ -139,9 +140,13 @@ function Checks({ p, send, record }: PanelProps) {
         <>
           <Row name="Monitoring">{d.state}</Row>
           <Row name="Score">{gadget(d)}</Row>
-          <Row name="Last inspection">{value(d.age_seconds, ' s ago')}</Row>
+          <Row name="Last inspection">
+            {value(d.age_seconds == null ? undefined : Math.round(d.age_seconds), ' s ago')}
+          </Row>
           <Row name="Inspected layer">{d.last_inspected_layer}</Row>
-          <Row name="Next check">{value(d.next_check_seconds, ' s')}</Row>
+          <Row name="Next check">
+            {value(d.next_check_seconds == null ? undefined : Math.ceil(d.next_check_seconds), ' s')}
+          </Row>
           <label class="switch">
             <input
               type="checkbox"
@@ -150,14 +155,40 @@ function Checks({ p, send, record }: PanelProps) {
                 !p.t.connected ||
                 record.history.stale ||
                 !!record.pending ||
+                record.waiting?.includes('monitor') ||
                 d.suspended ||
                 ['blocked', 'unsupported'].includes(d.state)
               }
-              onChange={() => send({ action: 'monitor', token: d.session_id })}
+              onChange={(e) => {
+                e.currentTarget.checked = d.enabled
+                send({ action: 'monitor', token: d.session_id, on: !d.enabled })
+              }}
             />{' '}
-            Monitor {d.session_id ? 'this job' : 'the next job'}
+            {d.session_id && d.disabled_until !== 'user_enables_or_restart'
+              ? 'Monitor this job'
+              : 'Enable monitoring'}
           </label>
-          <p>{d.reason || d.message || d.disabled_until}</p>
+          {record.feedback && <p>{record.feedback}</p>}
+          <p>
+            {d.message ||
+              (!d.enabled && d.disabled_until && d.reason === 'user_disabled'
+                ? null
+                : d.reason?.replaceAll('_', ' '))}
+          </p>
+          {!d.enabled && d.disabled_until && (
+            <p>
+              {d.disabled_until === 'user_enables_or_restart'
+                ? 'Monitoring stays off until you turn it on or the proxy restarts.'
+                : 'Off for this job. Resumes on the next print or proxy restart.'}
+            </p>
+          )}
+          {d.enabled && !d.suspended && !['blocked', 'unsupported'].includes(d.state) && (
+            <p>
+              {d.session_id
+                ? 'Turning off stops monitoring for this job only. It resumes on the next print or proxy restart.'
+                : 'Turning off keeps monitoring off until you turn it on or the proxy restarts.'}
+            </p>
+          )}
           <details>
             <summary>Inspection details</summary>
             <Row name="Pause">{d.pause_state}</Row>
@@ -178,6 +209,9 @@ function Checks({ p, send, record }: PanelProps) {
       {c && (
         <details>
           <summary>Findings and thresholds</summary>
+          <Row name="Occupied bed score">{c.p_occupied}</Row>
+          <Row name="First layer threshold">{l?.cutoff}</Row>
+          <Row name="Minimum first layer clarity">{l?.min_clarity}</Row>
           <Row name="Clear bed score">{c.p_clear}</Row>
           <Row name="Clarity">{c.p_assessable}</Row>
           <Row name="Threshold">{c.cutoff}</Row>
@@ -195,7 +229,7 @@ function Checks({ p, send, record }: PanelProps) {
 }
 
 /** Measurements and accessories remain available when other modules are absent. */
-function Printer({ t }: { t: Tile }) {
+function Printer({ t, live }: { t: Tile; live: boolean }) {
   return (
     <>
       <h2>{t.model}</h2>
@@ -218,7 +252,9 @@ function Printer({ t }: { t: Tile }) {
       <Row name="Speed">
         {t.speed_profile ?? '—'} · {value(t.speed_percent, '%')}
       </Row>
-      <Row name="Camera">{t.camera_reason ?? (t.camera_supported ? 'Sample frame' : 'Unavailable')}</Row>
+      <Row name="Camera">
+        {t.camera_reason ?? (t.camera_supported ? (live ? 'Supported' : 'Sample frame') : 'Unavailable')}
+      </Row>
       <details>
         <summary>Fans and hardware</summary>
         {(['part', 'aux', 'chamber', 'heatbreak'] as const).map((k) => (
@@ -234,7 +270,9 @@ function Printer({ t }: { t: Tile }) {
         <Row name="Native first layer">{t.first_layer_inspection}</Row>
         <Row name="Native spaghetti detection">{t.spaghetti_detection}</Row>
         <Row name="Report age">{value(t.freshness?.last_report_age_seconds, ' s')}</Row>
-        <Row name="Frame age">{value(t.frame_age_seconds, ' s')}</Row>
+        <Row name="Frame age">
+          {value(t.frame_age_seconds == null ? undefined : Math.round(t.frame_age_seconds), ' s')}
+        </Row>
       </details>
       {Object.entries(t.modules ?? {}).map(([name, m]) => (
         <div key={name}>
@@ -244,16 +282,22 @@ function Printer({ t }: { t: Tile }) {
           {m.panel && (
             <>
               <h2>{m.panel.title}</h2>
-              {m.panel.rows.map((r) => (
-                <Row key={r.label} name={r.label}>
-                  {r.value}
-                </Row>
+              {m.panel.rows?.map((r, i) => (
+                <div key={i}>
+                  {r.section && r.section !== m.panel?.rows[i - 1]?.section && <h3>{r.section}</h3>}
+                  <Row name={r.label}>{r.value}</Row>
+                  {r.note && <p>{r.note}</p>}
+                </div>
               ))}
             </>
           )}
         </div>
       ))}
-      <p>Safety and notification settings are in /config on the live proxy.</p>
+      {live ? (
+        <a href="/config">Safety and notification settings</a>
+      ) : (
+        <p>Safety and notification settings are in /config on the live proxy.</p>
+      )}
     </>
   )
 }
@@ -268,11 +312,87 @@ export function Issues({ p }: { p: Panel }) {
       {p.t.problems?.flatMap((problem) =>
         problem.codes.map((c) => (
           <p key={c.code}>
-            {c.code} · {c.message} {c.url}
+            {c.code} · {c.message} <Reference url={c.url} />
           </p>
         )),
       )}
       {p.issues.length === 0 && <p>No current issues reported.</p>}
+    </>
+  )
+}
+
+/** Keep printer-provided references out of the page's browsing context. */
+function Reference({ url }: { url?: string }) {
+  return url && /^https?:\/\//i.test(url) ? (
+    <a target="_blank" rel="noopener noreferrer" href={url}>
+      Look up
+    </a>
+  ) : null
+}
+
+/** Request older events only while Activity is open and the operator expands it. */
+function Activity({ p, history }: PanelProps) {
+  // The embedded entries stay visible through reloads and errors.
+  const { serial, activity, activity_total } = p.t
+  // Refresh only when the head changes, not on each telemetry poll.
+  const head = activity[0]?.id
+  // Do not reuse history when the log shrinks below the embedded limit.
+  const more = !!history && (activity_total ?? 0) > activity.length
+  // Expansion lasts only while this tab stays open.
+  const [expanded, expand] = useState(false)
+  // A response belongs to one serial and head.
+  const [page, setPage] = useState<{ head?: number; entries?: Tile['activity']; error?: string }>()
+  useEffect(() => {
+    setPage(undefined)
+    if (!expanded || !more || !history) return
+    // Drop late completions when the selection changes.
+    const ctrl = new AbortController()
+    // Retry only failed reads, even if an idle printer emits no new events.
+    let retry: number | undefined
+    const load = async () => {
+      try {
+        // The selection can change while the request is in flight.
+        const entries = await history(serial, ctrl.signal)
+        if (!ctrl.signal.aborted) setPage({ head, entries })
+      } catch (e) {
+        if (ctrl.signal.aborted) return
+        setPage({
+          head,
+          error: 'Could not load older events: ' + cause(e) + '. Showing recent events. Retrying in 2 s.',
+        })
+        retry = window.setTimeout(load, 2000)
+      }
+    }
+    void load()
+    return () => {
+      clearTimeout(retry)
+      ctrl.abort()
+    }
+  }, [expanded, more, head, serial, history])
+  // Never flash a previous result during the effect transition.
+  const result = expanded && more && page?.head === head ? page : undefined
+  return (
+    <>
+      <h2>Recent activity</h2>
+      {!activity.length && <p>No recent events.</p>}
+      {more && (
+        <button aria-expanded={expanded} onClick={() => expand(!expanded)}>
+          {expanded ? 'Show recent' : 'Show all'}
+        </button>
+      )}
+      {result?.error && <p role="status">{result.error}</p>}
+      {(result?.entries ?? activity).map((e) => (
+        <p key={e.id}>
+          <small>
+            <time dateTime={e.time} title={e.time}>
+              {new Date(e.time).toLocaleDateString()} · {clock(e.time)}
+            </time>{' '}
+            · {e.severity}
+          </small>
+          <br />
+          {e.message} <Reference url={e.url} />
+        </p>
+      ))}
     </>
   )
 }
@@ -317,22 +437,12 @@ export function Inspector(props: PanelProps & { tab: number; select: (tab: numbe
         ) : tab === 2 ? (
           <Checks {...props} />
         ) : tab === 3 ? (
-          <Printer t={p.t} />
+          <Printer t={p.t} live={!!props.history} />
         ) : (
           <>
             <h2>Current issues</h2>
             <Issues p={p} />
-            <h2>Recent activity</h2>
-            {p.t.activity.length === 0 && <p>No recent events.</p>}
-            {p.t.activity.slice(0, 50).map((e) => (
-              <p key={e.id}>
-                <small>
-                  {clock(e.time)} · {e.severity}
-                </small>
-                <br />
-                {e.message} {e.url}
-              </p>
-            ))}
+            <Activity key={p.t.serial} {...props} />
           </>
         )}
       </div>

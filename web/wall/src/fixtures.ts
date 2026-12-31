@@ -1,5 +1,5 @@
 import type { Tile } from './modules'
-import { observe, type Observations } from './panel'
+import { observe, profiles, type Device, type Command, type Snapshot } from './panel'
 
 /** Fixture clock advances only with the operator's chosen sample. */
 export const steps = [
@@ -29,13 +29,11 @@ export const conditions = [
   'No printers',
   'Waiting for status',
 ]
-/** Local print profiles use the control service spelling. */
-export const profiles = ['silent', 'standard', 'sport', 'ludicrous']
 /** Files are embedded at build time, never retrieved by URL. */
 declare const fixtureImages: Record<string, string>
 /** Only the fixture entry looks up bundled frame data. */
-export function frame(key: string) {
-  return fixtureImages[key]
+function frame(key: string) {
+  return typeof fixtureImages === 'undefined' ? key : fixtureImages[key]
 }
 
 /** Fixed local timestamps also make browser assertions independent of timezone. */
@@ -188,7 +186,7 @@ function atlas(i: number): Tile {
               status: 'ready',
               job_name: job,
               retrieved_at: time(20),
-              image_url: 'render',
+              image_url: frame('render'),
             },
             job_metadata: {
               source: '3MF',
@@ -231,23 +229,8 @@ function atlas(i: number): Tile {
   }
 }
 
-/** State associated with just one mounted panel. */
-export type Sample = {
-  /** Reported evidence for this serial. */
-  tile: Tile
-  /** Continuity with preceding reports. */
-  history: Observations
-  /** Key for an embedded camera image. */
-  image: string
-  /** Request awaiting its local result. */
-  pending?: Command
-  /** Latest pending or unsuccessful outcome. */
-  feedback?: string
-}
-/** Local requests carry object identity to reject late effects. */
-export type Command = { action: string; profile?: string; token?: string }
-/** One clock and serial-indexed snapshot for both views. */
-export type Fleet = { now: number; records: Record<string, Sample>; step: number; condition: string }
+/** Only the simulator has a playback position and a sample condition. */
+export type Fleet = Snapshot & { step: number; condition: string }
 
 /** A camera outage outlasts pauses, resumes and monitoring preference changes. */
 function applyOutage(tile: Tile) {
@@ -266,7 +249,7 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
   // The times are fixed so overnight and stale values can be tested.
   const now = Date.parse(time([16, 20, 23, 28, 72, 94, 108, 111, 124, 145, 158][step]))
   // Independently simulated peers stay available while Atlas advances.
-  const records: Record<string, Sample> = {}
+  const records: Record<string, Device> = {}
   if (['Waiting for status', 'No printers'].includes(condition)) return { records, step, condition, now }
   // The preview can be entered midway through a sample.
   let tile = atlas(0)
@@ -324,7 +307,7 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     history = observe(tile)
     image = 'base'
   }
-  if (condition !== 'Atlas removed') records[tile.serial] = { tile, history, image }
+  if (condition !== 'Atlas removed') records[tile.serial] = { tile, history, image: image && frame(image) }
   // A minimal printer lacks power, checks and an AMS.
   const pico: Tile = {
     serial: 'SIM-PICO',
@@ -341,7 +324,7 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     activity: [],
     ext_spool: { id: 0, active: true, loaded: true, material: 'PETG', color: '244BD5FF' },
   }
-  records[pico.serial] = { tile: pico, history: observe(pico), image: 'empty' }
+  records[pico.serial] = { tile: pico, history: observe(pico), image: frame('empty') }
   // A late join has no observed material history.
   const nova: Tile = {
     ...pico,
@@ -365,7 +348,7 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     ext_spool: { id: 0, active: true, loaded: true, material: 'PLA', color: '9371CDFF' },
     modules: { drybox: { readings: [{ text: 'Dry box · 28% humidity' }] } },
   }
-  records[nova.serial] = { tile: nova, history: observe(nova), image: 'lamp' }
+  records[nova.serial] = { tile: nova, history: observe(nova), image: frame('lamp') }
   // The last frame is deliberately retained and labeled.
   const echo: Tile = {
     ...pico,
@@ -378,7 +361,7 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     nozzle_temp: 180,
     bed_temp: 45,
   }
-  records[echo.serial] = { tile: echo, history: observe(echo), image: 'blue' }
+  records[echo.serial] = { tile: echo, history: observe(echo), image: frame('blue') }
   return { records, step, condition, now: condition === 'New job' ? Date.parse(time(160)) : now }
 }
 
@@ -430,7 +413,7 @@ export function command(f: Fleet, serial: string, request: Command, reply = fals
           detection: t.detection?.enabled && !t.camera_reason ? next.detection : t.detection,
           frame_age_seconds: t.frame_age_seconds,
         })
-        if (image) image = 'resume'
+        if (image) image = frame('resume')
       }
     }
     if (action === 'light') t.chamber_light = t.chamber_light === 'on' ? 'off' : 'on'
