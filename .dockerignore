@@ -4,3 +4,4 @@ bambu-mqtt-proxy
 bambu-mqtt-proxy.yaml
 config.example.yaml
 *.test
+web/wall/

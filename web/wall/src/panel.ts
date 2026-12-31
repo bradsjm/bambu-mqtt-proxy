@@ -1,0 +1,246 @@
+import { findings, gadget, rgb, spools, type Tile } from './modules'
+
+/** Session history only. Never fill an unseen section from the slicer. */
+export type Observations = {
+  /** Color at each observed change, by whole percentage. */
+  colors: Record<number, string>
+  /** Proxy update loss is independent of the printer link. */
+  stale?: boolean
+  /** Requires a lower bed measurement on the same job. */
+  falling?: boolean
+}
+
+/** A usable identity needs a start time, not just a filename. */
+export function sameJob(a: Tile, b: Tile) {
+  return (
+    a.connected &&
+    b.connected &&
+    a.serial === b.serial &&
+    !!a.started_at &&
+    a.started_at === b.started_at &&
+    a.job_name === b.job_name &&
+    (b.progress ?? 0) >= (a.progress ?? 0)
+  )
+}
+
+/** Reject ambiguous feed evidence. */
+function selected(t: Tile) {
+  // The external spool can also be active.
+  const active = spools(t).filter((s) => s.active)
+  return active.length === 1 ? active[0] : undefined
+}
+
+/** Record at most one change per whole percent and discard discontinuities. */
+export function observe(t: Tile, previous?: Tile, history?: Observations): Observations {
+  if (!t.connected || !t.started_at || t.print_state === 'IDLE') return { colors: {} }
+  // Only adjacent samples can prove a cooling trend.
+  const continuous = previous && !history?.stale && sameJob(previous, t)
+  // Clone before recording a newly selected material.
+  const colors = continuous ? { ...history?.colors } : {}
+  // Missing colors must not extend the previous segment.
+  const color = rgb(selected(t)) ?? '#9ca5a8'
+  if (t.print_state === 'RUNNING' && t.progress != null && Object.values(colors).at(-1) !== color)
+    colors[Math.max(0, Math.min(100, Math.floor(t.progress)))] = color
+  return {
+    colors,
+    falling:
+      !!continuous && previous.bed_temp != null && t.bed_temp != null && t.bed_temp < previous.bed_temp,
+  }
+}
+
+/** Prioritize observed state over retained layer numbers and estimates. */
+function phase(t: Tile) {
+  switch (t.print_state) {
+    case 'IDLE':
+      return 'Idle'
+    case 'FINISH':
+    case 'FAILED':
+      return t.outcome === 'finished'
+        ? 'Finished'
+        : t.outcome === 'cancelled'
+          ? 'Canceled'
+          : t.outcome === 'failed'
+            ? 'Failed'
+            : 'Ended'
+    case 'PAUSE':
+    case 'PAUSED':
+      return 'Paused'
+    case 'RUNNING':
+      if (t.layer_num !== 0) {
+        if (['changing_filament', 'filament_loading', 'filament_unloading'].includes(t.stage ?? ''))
+          return 'Changing filament'
+        return t.layer_num === 1 ? 'First layer' : 'Printing'
+      }
+    // Layer zero is preparation even when firmware reports RUNNING.
+    case 'PREPARE':
+    case 'SLICING':
+      return !t.stage && t.jobpreview?.job_preview.current && t.jobpreview.job_metadata?.plate
+        ? 'Job check'
+        : 'Preparing'
+    default:
+      return t.print_state ? 'Unknown' : 'Waiting'
+  }
+}
+
+/** Display a measured value without manufacturing a zero. */
+export function value(n: number | undefined | null, unit = '') {
+  return n == null ? '—' : n + unit
+}
+
+/** Local time with a day offset for overnight estimates. */
+export function clock(time: number | string | undefined, now?: number) {
+  if (time == null) return '—'
+  // Local midnight boundaries can straddle daylight-saving changes.
+  const date = new Date(time)
+  // Compare calendar dates without timezone offsets.
+  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000
+  // Only finish estimates need a future day.
+  const diff = now == null ? 0 : day(date) - day(new Date(now))
+  return (diff > 0 ? '+' + diff + 'd ' : '') + date.toTimeString().slice(0, 5)
+}
+
+/** Compact durations keep multi-day estimates readable. */
+export function duration(minutes?: number) {
+  if (minutes == null) return '—'
+  if (minutes >= 1440) return Math.floor(minutes / 1440) + 'd ' + (Math.floor(minutes / 60) % 24) + 'h'
+  return (minutes >= 60 ? Math.floor(minutes / 60) + 'h ' : '') + (minutes % 60) + 'm'
+}
+
+/** Shared phase, readings, context and actions for either viewport. */
+export function derivePanel(t: Tile, obs: Observations, now: number) {
+  // Motion and attention are independent.
+  const state = phase(t)
+  // A failed refresh invalidates actions even if the previous link was up.
+  const unavailable = obs.stale ? 'Stale' : !t.connected ? 'Offline' : ''
+  // Combine printer and module evidence before selecting the leading issue.
+  const issues = findings(t)
+  if (unavailable)
+    issues.unshift({
+      rank: 1,
+      text:
+        unavailable === 'Offline'
+          ? 'Printer offline. Check the connection.'
+          : 'Updates stopped. Showing the last report.',
+    })
+  // Keep firmware state visible under a fault.
+  const running = ['Printing', 'Changing filament', 'First layer'].includes(state)
+  // In preparation a prior job's progress may still be present.
+  const preparing = state === 'Job check' || state === 'Preparing'
+  // A completed job can retain its measured progress.
+  const ended = ['FINISH', 'FAILED'].includes(t.print_state ?? '')
+  // Select only one feeder.
+  const slot = selected(t)
+  // Distinguish a loaded tray from an empty one.
+  const material = slot?.loaded ? (slot.material ?? 'Loaded') : slot?.loaded === false ? 'Empty' : '—'
+  // When idle no material is being deposited.
+  const color = running && !unavailable ? rgb(slot) : undefined
+  // Map the two reference filaments to the approved simulator accents.
+  const accent = unavailable
+    ? '#e9ecee'
+    : state === 'Paused'
+      ? '#e2e4e6'
+      : preparing
+        ? '#d8f1eb'
+        : color === '#069E87'
+          ? '#a4efdb'
+          : color === '#EDAB16'
+            ? '#ffdd8e'
+            : color
+              ? 'color-mix(in srgb, ' + color + ' 36%, white)'
+              : '#e9ecee'
+  // Keep readings deduplicated by measurement name.
+  const readings: Record<string, string> = {}
+  // Measurements stay distinct from their set points.
+  const nozzle = value(t.nozzle_temp, '°')
+  // A missing bed reading is not a cold bed.
+  const bed = value(t.bed_temp, '°')
+  if (state === 'Preparing')
+    Object.assign(readings, { Material: material, Plate: t.platecheck?.state ?? '—' })
+  else if (state === 'Printing')
+    Object.assign(readings, {
+      [slot?.unit ? 'Slot ' + (slot.id + 1) : 'Material']: material,
+      Gadget: gadget(t.detection),
+    })
+  else if (state === 'Paused')
+    Object.assign(readings, { [slot?.unit ? 'Slot ' + (slot.id + 1) : 'Material']: material, Bed: bed })
+  else if (ended) Object.assign(readings, { Nozzle: nozzle, Material: material })
+  else Object.assign(readings, { Nozzle: nozzle, Bed: bed })
+  // Preserve four positions even on a minimal printer.
+  const fallback: Record<string, string> = {
+    Chamber: value(t.chamber_temp, '°'),
+    Power: value(t.pandapwr?.power_w, ' W'),
+    Bed: bed,
+    Nozzle: nozzle,
+    Layer: running ? value(t.layer_num) : '—',
+    Remaining: value(slot?.remain, '%'),
+  }
+  for (const [label, v] of Object.entries(fallback))
+    if (v !== '—' && !(label in readings)) readings[label] = v
+  // Most recent live estimate only.
+  const left = running && !unavailable ? t.remaining_minutes : undefined
+  // Never expose commands from stale snapshots.
+  const controls = unavailable ? [] : t.controls
+  // An ordinary pause is reversible; resolving a finding opens details first.
+  const action =
+    issues.some((i) => i.rank <= 3) && !unavailable
+      ? 'How to fix'
+      : state === 'Paused'
+        ? 'Resume'
+        : running
+          ? 'Pause'
+          : 'Details'
+  // Ignore old percentages during preparation or idle.
+  const progress = running || state === 'Paused' || ended ? t.progress : undefined
+  // Missing status does not imply readiness.
+  const status = unavailable || state
+  // Suspended estimates sort after known ones.
+  const eta = left == null ? undefined : now + left * 60000
+  // Sentence case preserves firmware names without shouting.
+  const stage = t.stage ? t.stage[0].toUpperCase() + t.stage.slice(1).replaceAll('_', ' ') : undefined
+  // Full leading context is replaced by a single issue strip when needed.
+  const context =
+    issues[0]?.text ??
+    (state === 'Preparing'
+      ? (stage ?? 'Preparing')
+      : state === 'Job check'
+        ? t.jobpreview?.job_metadata?.plate?.bed_type
+        : state === 'Changing filament'
+          ? (stage ?? 'Changing filament') + ' · ' + (slot?.label ?? '—')
+          : state === 'Paused'
+            ? slot?.loaded
+              ? slot.label + ' loaded'
+              : 'Print paused'
+            : ended
+              ? (obs.falling ? 'Cooling · ' : '') +
+                (t.ended_at
+                  ? 'Ended ' + clock(t.ended_at)
+                  : t.ended_before
+                    ? 'Ended by ' + clock(t.ended_before)
+                    : 'End time unknown')
+              : state === 'Idle'
+                ? 'Loaded filament'
+                : state)
+  return {
+    t,
+    now,
+    state,
+    status,
+    context,
+    progress,
+    issues,
+    accent,
+    slot,
+    controls,
+    action,
+    eta,
+    left,
+    running,
+    preparing,
+    ended,
+    readings: Object.entries(readings).slice(0, 4),
+    colors: obs.colors,
+  }
+}
+
+/** The UI consumes only this selector result and local interaction state. */
+export type Panel = ReturnType<typeof derivePanel>

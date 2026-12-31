@@ -6,6 +6,8 @@ Baseline: `b20ce15`. The current wall is self-contained HTML. There is no fronte
 
 ## Phase 3: prove the frontend without a printer
 
+Phase 3 includes an offline simulator. From `web/wall`, run `bun install --frozen-lockfile` and `bun run build`. Open `dist/simulator.html` in a browser. Select **Play demo** to follow Atlas, or select a **Sample stage** and **Sample condition**. All actions affect sample data only. To verify the simulator, run `bun run typecheck`, `bun test src`, `bun run playwright install`, `bun run build`, and `bun run test:browser`. Camera fixtures use an edited crop of `docs/camwall.png`.
+
 Use a separate `web/wall/` package. Local tooling: Bun 1.4.2 and Node 22.24.0. The candidate versions below are [npm registry](https://registry.npmjs.org/preact/latest) stable release observations, not installed or browser-certified dependencies. Recheck stable versions before adoption. Pin the tested versions and commit `bun.lock`.
 
 | Candidate and observed version | Decision and test |
