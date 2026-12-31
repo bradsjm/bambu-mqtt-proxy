@@ -13,6 +13,10 @@ const css = Bun.spawnSync(['bun', 'run', 'tailwindcss', '-i', 'src/wall.css', '-
   stderr: 'inherit',
 })
 if (!css.success) throw Error('Tailwind compilation failed')
+/** Put the local Tabler release after Tailwind's reset, before layout utilities. */
+const tabler = (await Bun.file('node_modules/@tabler/core/dist/css/tabler.min.css').text())
+  .replace('@charset "UTF-8";', '')
+  .split('/*# sourceMappingURL=')[0]
 /** Limit the embedded icon set to symbols used on the wall. */
 const names =
   'dots-six-vertical lightbulb gauge pause play stop wrench arrow-left arrow-right arrow-counter-clockwise warning-octagon info gear-six'.split(
@@ -46,9 +50,10 @@ for (const simulator of [true, false]) {
     'font/woff2',
   )
   /** Distribute license text with the embedded code, font and icons. */
-  let notices = ''
+  let notices = '@tabler/core\n' + (await Bun.file('Tabler.LICENSE').text()) + '\n'
   for (const name of [
     'preact',
+    '@microcharts/react',
     'tailwindcss',
     '@phosphor-icons/core',
     '@fontsource-variable/mona-sans',
@@ -72,10 +77,10 @@ for (const simulator of [true, false]) {
   /** The simulator cannot fetch. The pilot uses only the serving origin. */
   const html = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ${simulator ? "'none'" : "'self'"}; img-src ${simulator ? 'data:' : "'self' blob:"}; font-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ${simulator ? "'none'" : "'self'"}; img-src ${simulator ? 'data:' : "'self' blob: data:"}; font-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <title>Printer wall${simulator ? ' · Simulator' : ''}</title>
 ${simulator ? '' : '<link rel="icon" href="/favicon.ico"><link rel="apple-touch-icon" href="/apple-touch-icon.png">'}
-<style>@font-face{font-family:Mona;src:url(${font});font-weight:200 900;font-display:swap}${css.stdout.toString().replace(/<\/style/gi, '<\\/style')}</style>
+<style>@layer theme,base,tabler,utilities;@layer tabler{${tabler}}@font-face{font-family:Mona;src:url(${font});font-weight:200 900;font-display:swap}${css.stdout.toString().replace(/<\/style/gi, '<\\/style')}</style>
 <body><svg width="0" height="0" style="position:absolute" aria-hidden="true">${symbols}</svg><main></main>
 <script type="module">${(await result.outputs[0].text()).replace(/<\/script/gi, '<\\/script')}</script>
 <!--${notices.replace(/[ \t\r]+$/gm, '').replaceAll('--', '- -')}--></body></html>`

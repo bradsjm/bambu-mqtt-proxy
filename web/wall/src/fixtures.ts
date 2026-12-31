@@ -125,6 +125,19 @@ function atlas(i: number): Tile {
           remain: id === 1 && i === 6 ? 0 : [54, i >= 7 ? 96 : 12, 37, 0][id],
         })),
       },
+      {
+        id: 1,
+        humidity: 21,
+        temp: 24.26,
+        slots: ['E47B4AFF', 'FCE3B8FF', '4362C1FF', 'BF91D3FF'].map((color, id) => ({
+          id,
+          color,
+          active: false,
+          material: id === 2 ? 'PETG' : 'PLA',
+          loaded: true,
+          remain: [28, 79, undefined, 61][id],
+        })),
+      },
     ],
     problems:
       i === 6
@@ -146,8 +159,8 @@ function atlas(i: number): Tile {
     pandabreath: {
       link: 'connected',
       chamber_c: chamber_temp,
-      trend: ended ? 'cooling' : i < 4 ? 'warming' : 'steady',
-      rate_c_per_min: ended ? -0.6 : i < 4 ? 0.4 : 0,
+      trend: ended ? 'cooling' : !idle && i < 4 ? 'warming' : 'steady',
+      rate_c_per_min: ended ? -0.6 : !idle && i < 4 ? 0.4 : 0,
     },
     detection: {
       state: idle || ended ? 'idle' : i < 4 ? 'starting' : paused ? 'paused' : 'monitoring',
@@ -345,7 +358,22 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     speed_profile: 'ludicrous',
     speed_percent: 166,
     chamber_light: 'on',
-    ext_spool: { id: 0, active: true, loaded: true, material: 'PLA', color: '9371CDFF' },
+    ext_spool: undefined,
+    ams: [
+      {
+        id: 0,
+        humidity: 20,
+        temp: 23.76,
+        slots: ['15181AFF', '9371CDFF', 'EFDA75FF', 'FEFEFEFF'].map((color, id) => ({
+          id,
+          color,
+          active: id === 1,
+          material: 'PLA',
+          loaded: true,
+          remain: [68, 31, 9, 92][id],
+        })),
+      },
+    ],
     modules: { drybox: { readings: [{ text: 'Dry box · 28% humidity' }] } },
   }
   records[nova.serial] = { tile: nova, history: observe(nova), image: frame('lamp') }
@@ -362,7 +390,47 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     bed_temp: 45,
   }
   records[echo.serial] = { tile: echo, history: observe(echo), image: frame('blue') }
-  return { records, step, condition, now: condition === 'New job' ? Date.parse(time(160)) : now }
+  // Seed a deterministic five-minute window ending at the recorded readings.
+  const end = condition === 'New job' ? Date.parse(time(160)) : now
+  for (const r of Object.values(records)) {
+    if (!r.tile.connected || r.history.stale) continue
+    r.samples = windowSamples(r.tile, end)
+  }
+  return { records, step, condition, now: end }
+}
+
+/** Seed small variations ending at the exact recorded values. */
+function windowSamples(t: Tile, end: number) {
+  // Only Atlas heats up and cools down; other printers remain independent.
+  const heating = t.stage === 'heating_hotend',
+    cooling = t.print_state === 'FINISH'
+  return Array.from({ length: 300 }, (_, i) => {
+    // End with the exact current report.
+    const n = 299 - i,
+      elapsed = n / 299,
+      wave = Math.sin(elapsed * 6 * Math.PI)
+    return {
+      second: end / 1000 - n,
+      Nozzle:
+        t.nozzle_temp == null
+          ? undefined
+          : t.nozzle_temp + wave * 0.6 + elapsed * (heating ? -108 : cooling ? 110 : 0),
+      Bed:
+        t.bed_temp == null
+          ? undefined
+          : t.bed_temp + wave * 0.3 + elapsed * (heating ? -35 : cooling ? 8 : 0),
+      Chamber:
+        t.chamber_temp == null
+          ? undefined
+          : t.chamber_temp - (n * (t.pandabreath?.rate_c_per_min ?? 0)) / 60 + wave * 0.2,
+      Power:
+        t.pandapwr?.power_w == null
+          ? undefined
+          : t.pandapwr.power_w +
+            elapsed * (heating ? -180 : cooling ? 65 : 0) +
+            Math.min(t.pandapwr.power_w, 24) * wave,
+    }
+  })
 }
 
 /** Simulate dispatch separately from a subsequent report. No transport exists here. */
@@ -450,9 +518,12 @@ export function command(f: Fleet, serial: string, request: Command, reply = fals
       : rejected
         ? 'Printer busy. Retry ' + label + '.'
         : undefined
+  // A scripted resume advances the sample clock and the recorded readings together.
+  const now = step === f.step ? f.now : Date.parse(time(124))
   // Replace only the targeted record.
   const updated = {
     ...record,
+    samples: step === f.step ? record.samples : windowSamples(t, now),
     tile: t,
     image,
     pending: reply ? undefined : request,
@@ -462,7 +533,7 @@ export function command(f: Fleet, serial: string, request: Command, reply = fals
   return {
     ...f,
     step,
-    now: step !== f.step ? Date.parse(time(124)) : f.now,
+    now,
     records: { ...f.records, [serial]: updated },
   }
 }

@@ -9,6 +9,8 @@ export type Device = {
   tile: Tile
   /** Continuity with preceding reports. */
   history: Observations
+  /** Last five minutes of measurements, independent of job identity. */
+  samples?: import('./trends').Sample[]
   /** Only the simulator provides a static image. */
   image?: string
   /** Commands awaiting a reported effect. */
@@ -119,6 +121,11 @@ export function value(n: number | undefined | null, unit = '') {
   return n == null ? '—' : n + unit
 }
 
+/** Round only presentation values; keep full precision for comparisons and charts. */
+export function reading(n: number | null | undefined, unit = ' °C', digits = 1) {
+  return n == null || !Number.isFinite(n) ? '—' : Number(n.toFixed(digits)) + unit
+}
+
 /** Local time with a day offset for overnight estimates. */
 export function clock(time: number | string | undefined, now?: number) {
   if (time == null) return '—'
@@ -166,41 +173,38 @@ export function derivePanel(t: Tile, obs: Observations, now: number) {
   const material = slot?.loaded ? (slot.material ?? 'Loaded') : slot?.loaded === false ? 'Empty' : '—'
   // When idle no material is being deposited.
   const color = running && !unavailable ? rgb(slot) : undefined
-  // Map the two reference filaments to the approved simulator accents.
-  const accent = unavailable
-    ? '#e9ecee'
-    : state === 'Paused'
-      ? '#e2e4e6'
-      : preparing
-        ? '#d8f1eb'
-        : color === '#069E87'
-          ? '#a4efdb'
-          : color === '#EDAB16'
-            ? '#ffdd8e'
-            : color
-              ? 'color-mix(in srgb, ' + color + ' 36%, white)'
-              : '#e9ecee'
+  // State lighting is independent of the filament and never implies recovery.
+  const light = unavailable
+    ? 'off'
+    : issues.some((i) => i.rank <= 3)
+      ? 'fault'
+      : running
+        ? 'working'
+        : preparing
+          ? 'heating'
+          : state === 'Paused'
+            ? 'paused'
+            : 'off'
   // Keep readings deduplicated by measurement name.
   const readings: Record<string, string> = {}
   // Measurements stay distinct from their set points.
-  const nozzle = value(t.nozzle_temp, '°')
+  const nozzle = reading(t.nozzle_temp, ' °C', 0)
   // A missing bed reading is not a cold bed.
-  const bed = value(t.bed_temp, '°')
+  const bed = reading(t.bed_temp, ' °C', 0)
   if (state === 'Preparing')
-    Object.assign(readings, { Material: material, Plate: t.platecheck?.state ?? '—' })
+    Object.assign(readings, { Filament: material, Plate: t.platecheck?.state ?? '—' })
   else if (state === 'Printing')
     Object.assign(readings, {
-      [slot?.unit ? 'Slot ' + (slot.id + 1) : 'Material']: material,
+      Filament: material,
       Gadget: gadget(t.detection),
     })
-  else if (state === 'Paused')
-    Object.assign(readings, { [slot?.unit ? 'Slot ' + (slot.id + 1) : 'Material']: material, Bed: bed })
-  else if (ended) Object.assign(readings, { Nozzle: nozzle, Material: material })
+  else if (state === 'Paused') Object.assign(readings, { Filament: material, Bed: bed })
+  else if (ended) Object.assign(readings, { Nozzle: nozzle, Filament: material })
   else Object.assign(readings, { Nozzle: nozzle, Bed: bed })
   // Preserve four positions even on a minimal printer.
   const fallback: Record<string, string> = {
-    Chamber: value(t.chamber_temp, '°'),
-    Power: value(t.pandapwr?.power_w, ' W'),
+    Chamber: reading(t.chamber_temp, ' °C', 0),
+    Power: reading(t.pandapwr?.power_w, ' W', 0),
     Bed: bed,
     Nozzle: nozzle,
     Layer: running ? value(t.layer_num) : '—',
@@ -264,7 +268,8 @@ export function derivePanel(t: Tile, obs: Observations, now: number) {
     context,
     progress,
     issues,
-    accent,
+    color,
+    light,
     slot,
     controls,
     action,

@@ -173,7 +173,7 @@ test('Focus reuses the camera, caps live connections and expands only selected h
   await expect(camera.locator('img')).toBeVisible()
   await camera.locator('img').evaluate((el) => el.setAttribute('data-original', '1'))
   await camera.click()
-  await page.getByRole('tab').nth(3).click()
+  await page.getByRole('tab').first().click()
   await expect(page.getByText('Accessory', { exact: true })).toBeVisible()
   await page.getByRole('tab').nth(4).click()
   expect(s.history).toBe(0)
@@ -199,7 +199,7 @@ test('camera-independent monitoring conflict refreshes without replay; Stop supe
   const s = await setup(page, 1, '?kiosk=1')
   await expect(page.locator('.grip')).toHaveCount(0)
   await page.locator(first + ' .camera').click()
-  await page.getByRole('tab').nth(2).click()
+  await page.getByRole('tab').nth(3).click()
   s.reject = true
   const reads = s.reads
   await page.getByRole('checkbox').click()

@@ -1,4 +1,5 @@
 // Protect wall geometry, camera identity and input targeting across simulated updates.
+// Changing tab, feeder or card size must not retarget the active slot or hide trends.
 // Selector tests cannot detect DOM replacement, keyboard focus loss or external requests.
 import { expect, test, type Page } from '@playwright/test'
 import { pathToFileURL } from 'node:url'
@@ -48,7 +49,7 @@ test('eleven states keep camera, context, readings and actions aligned', async (
           await new Promise((r) => requestAnimationFrame(r))
           const top = card.getBoundingClientRect().top
           sizes.push(
-            ['.camera', '.band', '.readings', '.actions', '.primary', '.speed'].flatMap((s) => {
+            ['.rack', '.camera', '.context', '.readings', '.actions', '.primary', '.speed'].flatMap((s) => {
               const box = card.querySelector(s)!.getBoundingClientRect()
               return [box.y - top, box.x, box.height, box.width]
             }),
@@ -63,6 +64,49 @@ test('eleven states keep camera, context, readings and actions aligned', async (
       if (focus) await page.locator('.back').tap()
     }
   }
+})
+
+test('Printer charts, compact arrows and rack inspection stay independent of the reported feeder', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  const card = page.locator(atlas)
+  const rack = card.locator('.rack')
+  const active = rack.locator('.bay').first()
+  const tray = rack.locator('.bay').nth(6)
+  await expect(rack.locator('.bay')).toHaveCount(8)
+  await expect(active).toHaveAccessibleName(/^Atlas,/)
+  await expect(active).toHaveClass(/feeding/)
+  await expect(active.locator('.led')).toHaveCSS('animation-name', 'none')
+  await expect(card.locator('.readings .mc-root')).toHaveCount(2)
+  await page.setViewportSize({ width: 320, height: 900 })
+  await expect(card.locator('[data-meter=Chamber] .direction')).toBeVisible()
+  await expect(card.locator('.readings .spark').first()).toBeHidden()
+  await expect(card.locator('.readings small').first()).toBeVisible()
+  await expect(card.locator('.readings small').nth(1)).toBeVisible()
+  await tray.press('Enter')
+  await expect(page.getByRole('tab').nth(2)).toBeFocused()
+  await expect(page.locator('[role=tabpanel] h2').first()).toBeInViewport()
+  await expect(page.locator('.spools button').nth(6)).toHaveAttribute('aria-pressed', 'true')
+  await expect(active).toHaveClass(/feeding/)
+  await stage(page, 6)
+  await expect(rack.locator('.bay').nth(1)).toHaveClass(/feeding alarm/)
+  await expect(tray).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('Escape')
+  await expect(tray).toBeFocused()
+  await card.locator('.camera').click()
+  await expect(page.getByRole('tab').first()).toHaveAttribute('aria-selected', 'true')
+  await page.getByRole('tab').last().click()
+  await card.locator('.camera').click()
+  await expect(page.locator('.curve .mc-root')).toHaveCount(4)
+  await stage(page, 2)
+  await expect(card.locator('.heatTrack i')).toHaveCount(2)
+  const chamber = card.locator('[data-meter=Chamber] .direction')
+  await expect(chamber).toHaveAttribute('data-direction', 'Rising')
+  await stage(page, 9)
+  await expect(chamber).toHaveAttribute('data-direction', 'Falling')
+  await card.locator('.primary').click()
+  await expect(page.getByRole('tab').nth(1)).toHaveAttribute('aria-selected', 'true')
 })
 
 test('sixty changes preserve the mounted camera, tab and keyboard focus without live traffic', async ({
@@ -89,7 +133,7 @@ test('sixty changes preserve the mounted camera, tab and keyboard focus without 
     }
   })
   await expect(tabs.nth(3)).toBeFocused()
-  await expect(page.locator(atlas + ' .progress')).toHaveCSS('transition-duration', '0s')
+  await expect(page.locator(atlas + ' .printed')).toHaveCSS('transition-duration', '0s')
   await expect(page.locator(atlas + ' img[data-first]')).toHaveCount(1)
   const pico = page.locator('.rail button').nth(1)
   await pico.focus()
@@ -190,7 +234,7 @@ test('lamp, speed and monitoring stay scoped to one printer', async ({ page }) =
   await card.locator('select').selectOption('sport')
   await expect(card.locator('.speed span')).toHaveText('sport')
   await card.locator('.camera').click()
-  await page.getByRole('tab').nth(2).click()
+  await page.getByRole('tab').nth(3).click()
   const monitoring = page.getByRole('checkbox')
   await monitoring.click()
   await expect(monitoring).not.toBeChecked()

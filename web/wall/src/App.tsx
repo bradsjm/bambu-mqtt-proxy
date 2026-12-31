@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { animate } from 'motion/mini'
 import { DragDropManager, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { Sortable, isSortable } from '@dnd-kit/dom/sortable'
-import { Inspector, Issues } from './Inspector'
+import { Inspector, Issues, type Tab } from './Inspector'
 import { PrinterPanel, Icon, type PanelProps } from './PrinterPanel'
 import { derivePanel, type Panel } from './panel'
 import type { Snapshot, Command } from './panel'
@@ -234,6 +234,18 @@ export function App({
 }) {
   // User-controlled display options.
   const [prefs, setPrefs] = useState(preferences)
+  // Keep Tabler's palette synchronized with system appearance.
+  useLayoutEffect(() => {
+    // Theme changes do not need a fleet redraw.
+    const scheme = matchMedia('(prefers-color-scheme: dark)')
+    // Match native controls and the component palette.
+    const apply = () => {
+      document.documentElement.dataset.bsTheme = scheme.matches ? 'dark' : 'light'
+    }
+    apply()
+    scheme.addEventListener('change', apply)
+    return () => scheme.removeEventListener('change', apply)
+  }, [])
   // Settings share the modal interaction lock with Stop.
   const [settings, showSettings] = useState(false)
   // URL overrides last until the corresponding operator change.
@@ -249,8 +261,12 @@ export function App({
     interval = bounded('interval', 2, 60, 8)
   // The zoomed printer can be outside the saved wall filter.
   const [focus, setFocus] = useState('')
-  // Only tab indices survive switching during this visit.
-  const [tabs, setTabs] = useState<Record<string, number>>({})
+  // Remember the tab per printer, not the tab's position.
+  const [tabs, setTabs] = useState<Record<string, Tab>>({})
+  // Inspecting a position cannot change which feeder the printer uses.
+  const [inspected, setInspected] = useState<Record<string, string>>({})
+  // Return to the exact rack button on Back, even after the feed changed.
+  const opener = useRef<HTMLButtonElement | null>(null)
   // Modal identity is independent of auto-arrangement.
   const [modal, setModal] = useState<Modal | null>(null)
   // Preserve wall position and origin even after switching printers.
@@ -384,6 +400,7 @@ export function App({
       )
       window.scrollTo(0, origin.current.scroll)
       ;(
+        (card?.contains(opener.current) ? opener.current : null) ??
         card?.querySelector<HTMLButtonElement>('.camera') ??
         document.querySelector<HTMLButtonElement>('.filters button')
       )?.focus({ preventScroll: true })
@@ -458,11 +475,12 @@ export function App({
           <div hidden={kiosk} class="flex items-center justify-between gap-2 flex-wrap">
             <h1>Printer wall</h1>
             <div class="flex items-center gap-3 flex-wrap">
-              <label class="switch">
+              <label class="switch form-switch">
                 Auto-arrange
                 <input
                   type="checkbox"
                   role="switch"
+                  class="form-check-input"
                   checked={prefs.auto}
                   onChange={() => setPrefs({ ...prefs, auto: !prefs.auto })}
                 />
@@ -513,7 +531,7 @@ export function App({
         </header>
       )}
       {!focus && !visible.length && (
-        <div key="empty" class="empty">
+        <div key="empty" class="emptyWall">
           {manual.length ? (
             <button onClick={() => setPrefs({ ...prefs, filters: [] })}>Clear filters</button>
           ) : fleet.condition === 'Waiting for status' ? (
@@ -544,7 +562,9 @@ export function App({
           const p = panels[id],
             selected = focus === id
           // Tab choices are independent of the filter and camera.
-          const select = (tab: number) => setTabs({ ...tabs, [id]: tab })
+          const select = (tab: Tab) => setTabs({ ...tabs, [id]: tab })
+          // Use the selected slot only in the Filament inspector.
+          const tab = Object.hasOwn(tabs, id) ? tabs[id] : 'Printer'
           // Direct actions never fall through to a camera click.
           const open: PanelProps['open'] = (kind) => {
             if (kind === 'stop' || kind === 'issue') {
@@ -563,8 +583,11 @@ export function App({
                 progress: p.t.progress,
               })
             } else {
-              if (!focus) origin.current = { serial: id, scroll: window.scrollY }
-              if (kind === 'job' || selected) select(0)
+              if (!focus) {
+                origin.current = { serial: id, scroll: window.scrollY }
+                opener.current = null
+              }
+              select(kind === 'filament' ? 'Filament' : kind === 'job' ? 'Job' : 'Printer')
               setFocus(id)
             }
           }
@@ -572,36 +595,56 @@ export function App({
           const props: PanelProps = {
             p,
             focus: selected,
+            visible: focus ? selected : visible.includes(id),
             record: fleet.records[id],
             history,
             open,
+            chosen: selected && tab === 'Filament' ? inspected[id] : undefined,
+            inspect: (slot, button) => {
+              setInspected({ ...inspected, [id]: slot })
+              if (button) {
+                open('filament')
+                if (!focus) opener.current = button
+                requestAnimationFrame(() => {
+                  // Jump to the inspector on stacked layouts without scrolling past the selected tab.
+                  const target = document.querySelector<HTMLButtonElement>(
+                    'article:not([hidden]) [role=tab][aria-selected=true]',
+                  )
+                  target?.focus({ preventScroll: true })
+                  if (target && matchMedia('(width < 936px)').matches) {
+                    // Leave room for any safety notice above the tab and selected slot.
+                    const top = document.querySelector('.notices')?.getBoundingClientRect().height ?? 0
+                    window.scrollBy(0, target.getBoundingClientRect().top - top - 8)
+                  } else target?.scrollIntoView({ block: 'nearest' })
+                })
+              }
+            },
             send: (c) => send(id, c),
           }
           return (
             <article key={id} data-serial={id} hidden={focus ? !selected : !visible.includes(id)}>
-              <PrinterPanel {...props} />
-              {!focus && !kiosk && (
-                <button
-                  class="grip"
-                  aria-label={'Move ' + p.t.name}
-                  disabled={prefs.auto}
-                  onKeyDown={(e) => {
-                    // Arrow keys reorder directly; only pointers use the drag manager.
-                    const delta = (
-                      { ArrowUp: -1, ArrowLeft: -1, ArrowRight: 1, ArrowDown: 1 } as Record<string, number>
-                    )[e.key]
-                    if (delta) {
-                      e.preventDefault()
-                      move(visible.indexOf(id), visible.indexOf(id) + delta)
-                    }
-                  }}
-                >
-                  <Icon name="dots-six-vertical" />
-                </button>
-              )}
-              {selected && (
-                <Inspector {...props} tab={Object.hasOwn(tabs, id) ? tabs[id] : 0} select={select} />
-              )}
+              <PrinterPanel {...props}>
+                {!focus && !kiosk && (
+                  <button
+                    class="grip"
+                    aria-label={'Move ' + p.t.name}
+                    disabled={prefs.auto}
+                    onKeyDown={(e) => {
+                      // Arrow keys reorder directly; only pointers use the drag manager.
+                      const delta = (
+                        { ArrowUp: -1, ArrowLeft: -1, ArrowRight: 1, ArrowDown: 1 } as Record<string, number>
+                      )[e.key]
+                      if (delta) {
+                        e.preventDefault()
+                        move(visible.indexOf(id), visible.indexOf(id) + delta)
+                      }
+                    }}
+                  >
+                    <Icon name="dots-six-vertical" />
+                  </button>
+                )}
+              </PrinterPanel>
+              {selected && <Inspector {...props} tab={tab} select={select} />}
             </article>
           )
         })}

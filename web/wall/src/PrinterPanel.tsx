@@ -1,7 +1,9 @@
 import { useId, useState } from 'preact/hooks'
 import { profiles, type Device, type Command } from './panel'
-import { rgb, spools } from './modules'
-import { clock, duration, value, type Panel } from './panel'
+import { rgb } from './modules'
+import { Rack } from './Rack'
+import { Trace } from './Traces'
+import { clock, duration, reading, value, type Panel } from './panel'
 
 /** A shared Phosphor symbol; interactive parents own accessible names. */
 export function Icon({ name }: { name: string }) {
@@ -43,7 +45,7 @@ function Camera({ p, image, open, focus }: { p: Panel; image?: string; open: () 
     <button
       class="camera"
       onClick={open}
-      aria-label={(focus ? 'Show job for ' : 'Focus on ') + t.name}
+      aria-label={(focus ? 'Show printer details for ' : 'Focus on ') + t.name}
       aria-describedby={id + '-caps ' + id + '-foot' + (!image || retained ? ' ' + id + '-frame' : '')}
     >
       {live ? (
@@ -61,13 +63,13 @@ function Camera({ p, image, open, focus }: { p: Panel; image?: string; open: () 
           <strong class="truncate">{t.name}</strong> {t.model}
         </span>
         <span class="state">
-          <i />
+          <i class={p.light} />
           {status}
         </span>
       </span>
       {retained && (
         <span id={id + '-frame'} class="age">
-          Last frame · {value(t.frame_age_seconds, ' s')}
+          Last frame · {reading(t.frame_age_seconds, ' s', 0)}
         </span>
       )}
       <span id={id + '-foot'} class="foot flex items-end justify-between gap-2">
@@ -98,7 +100,7 @@ function Edge({ p }: { p: Panel }) {
   const changes = Object.entries(p.colors)
   return (
     <div class="edge" aria-hidden="true">
-      <div class="progress" style={{ transform: 'scaleX(' + (p.progress ?? 0) / 100 + ')' }}>
+      <div class="printed" style={{ transform: 'scaleX(' + (p.progress ?? 0) / 100 + ')' }}>
         {changes.map(([start, color]) => (
           <i
             key={start}
@@ -139,13 +141,19 @@ function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => vo
               target = t[`${part}_target`]
             return (
               <span key={part} class="capitalize">
-                {part} {value(actual, '°')}
-                {target != null && target > 0 && (
-                  <>
-                    {' '}
-                    / {target}°{actual != null && <progress max={target} value={actual} />}
-                  </>
-                )}
+                {part} {reading(actual, '', 0)}
+                {target != null && target > 0 ? ' / ' + reading(target, '', 0) : ''}
+                {actual != null || (target != null && target > 0) ? ' °C' : ''}
+                <span class="heatTrack">
+                  {target != null && target > 0 && actual != null && (
+                    <i
+                      style={{
+                        clipPath:
+                          'inset(0 ' + (100 - Math.min(100, Math.max(0, (100 * actual) / target))) + '% 0 0)',
+                      }}
+                    />
+                  )}
+                </span>
               </span>
             )
           })}
@@ -154,20 +162,8 @@ function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => vo
     )
   if (state === 'Idle')
     return (
-      <div class="band justify-between">
-        <span>Nozzle · {value(t.nozzle_diameter, ' mm')}</span>
-        <span class="flex items-center gap-1">
-          {spools(t)
-            .filter((s) => s.loaded)
-            .map((s) => (
-              <i
-                key={s.label}
-                title={s.label + ' · ' + (s.material ?? 'Loaded')}
-                class="swatch"
-                style={{ background: rgb(s) }}
-              />
-            ))}
-        </span>
+      <div class="band">
+        Nozzle · {value(t.nozzle_diameter, ' mm')} · {t.nozzle_type ?? '—'}
       </div>
     )
   if (state === 'Job check')
@@ -184,11 +180,12 @@ function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => vo
       <div class="band stack">
         <strong>
           First layer ·{' '}
-          {value(
+          {reading(
             t.jobpreview?.job_preview.current
               ? t.jobpreview.job_metadata?.plate?.first_layer_seconds
               : undefined,
             ' s',
+            0,
           )}
         </strong>
         {t.platecheck?.first_layer?.state === 'idle' ? 'Inspection after layer 1' : 'Check adhesion'}
@@ -196,7 +193,7 @@ function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => vo
     )
   if (state === 'Printing')
     return (
-      <div class="band timeline">
+      <div class="band timing">
         <span>
           Started<b>{clock(t.started_at)}</b>
         </span>
@@ -209,21 +206,39 @@ function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => vo
   return (
     <div class="band">
       {context}
-      {p.ended ? ' · Bed ' + value(t.bed_temp, '°') : ''}
+      {p.ended ? ' · Bed ' + reading(t.bed_temp, ' °C', 0) : ''}
     </div>
   )
 }
 
 /** Four reserved positions allow missing accessories without layout changes. */
-function Readings({ p }: { p: Panel }) {
+function Readings({ p, record, visible }: PanelProps) {
   return (
     <dl class="readings">
-      {[0, 1, 2, 3].map((i) => (
-        <div key={i}>
-          <dt>{p.readings[i]?.[0] ?? '—'}</dt>
-          <dd>{p.readings[i]?.[1] ?? '—'}</dd>
-        </div>
-      ))}
+      {[0, 1, 2, 3].map((i) => {
+        // Separate the assessment from the time since inspection.
+        const [name, formatted] = p.readings[i] ?? ['—', '—']
+        // Keep the two chart positions stable as the window fills.
+        const [main, age] = name === 'Gadget' ? formatted.split(' · ') : [formatted]
+        // The active feeder address includes the unit for multi-AMS printers.
+        const slot = name === 'Filament' ? p.slot : undefined
+        return (
+          <div key={i} data-meter={name}>
+            <dt>{name}</dt>
+            <dd title={formatted}>
+              {slot && rgb(slot) && <i class="swatch" style={{ background: rgb(slot) }} />}
+              {main}
+              {visible && (name === 'Chamber' || name === 'Power') ? (
+                <Trace samples={record.samples} meter={name} />
+              ) : (
+                <small>
+                  {slot?.unit ? 'AMS ' + (slot.unit.id + 1) + ' · ' + (slot.id + 1) : slot ? 'External' : age}
+                </small>
+              )}
+            </dd>
+          </div>
+        )
+      })}
     </dl>
   )
 }
@@ -239,7 +254,15 @@ export type PanelProps = {
   /** Whether the panel is expanded. */
   focus: boolean
   /** Open the selected job or current issue. */
-  open: (kind: 'camera' | 'job' | 'issue' | 'stop') => void
+  open: (kind: 'camera' | 'job' | 'issue' | 'stop' | 'filament') => void
+  /** Avoid populating charts for filtered or hidden panels. */
+  visible: boolean
+  /** The drag handle lives beside the camera, not over a feeder. */
+  children?: import('preact').ComponentChildren
+  /** A physical address, not an index into the current list. */
+  chosen?: string
+  /** Open a read-only inspection of this position. */
+  inspect: (slot: string, button?: HTMLButtonElement) => void
   /** Send one action for this serial. */
   send: (c: Command) => void
 }
@@ -257,7 +280,7 @@ function Actions({ p, record, open, send }: PanelProps) {
   return (
     <div class="actions">
       <button
-        class="primary"
+        class={'btn primary ' + (action === 'How to fix' ? 'btn-danger' : 'btn-primary')}
         disabled={!detail && (busy(action.toLowerCase()) || !controls.includes(action.toLowerCase()))}
         onClick={() =>
           detail ? open(action === 'Details' ? 'job' : 'issue') : send({ action: action.toLowerCase() })
@@ -298,6 +321,7 @@ function Actions({ p, record, open, send }: PanelProps) {
         </label>
       ) : (
         <button
+          class="btn"
           aria-label={t.name + ' light'}
           aria-pressed={on}
           disabled={busy('light') || !controls.includes('light')}
@@ -340,11 +364,17 @@ export function PrinterPanel(props: PanelProps) {
   const { t } = p
   return (
     <div class="panelColumn">
-      <section class="panel" data-state={p.status} style={{ '--accent': p.accent }} aria-label={t.name}>
-        <Camera p={p} image={record.image} open={() => open('camera')} focus={focus} />
-        <Edge p={p} />
-        <ContextBand p={p} openIssue={() => open('issue')} feedback={record.feedback} />
-        <Readings p={p} />
+      <section class="panel card" data-state={p.status} style={{ '--filament': p.color }} aria-label={t.name}>
+        <Rack {...props} />
+        <div class="viewport">
+          <Camera p={p} image={record.image} open={() => open('camera')} focus={focus} />
+          {props.children}
+        </div>
+        <div class="context">
+          <Edge p={p} />
+          <ContextBand p={p} openIssue={() => open('issue')} feedback={record.feedback} />
+        </div>
+        <Readings {...props} />
         <Actions {...props} />
         <span class="sr-only" role="status">
           {p.status} {p.issues[0]?.text} {record.feedback}
@@ -358,7 +388,7 @@ export function PrinterPanel(props: PanelProps) {
             Wi-Fi {value(t.wifi_signal_dbm, ' dBm')}
           </span>
           <button
-            class="danger"
+            class="danger btn btn-outline-danger"
             disabled={
               !p.controls.includes('stop') ||
               record.pending?.action === 'stop' ||

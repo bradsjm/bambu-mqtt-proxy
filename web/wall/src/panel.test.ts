@@ -168,5 +168,5 @@ test('warnings retain reported state; muted active feeds use neutral color', () 
   }
   expect(p.state).toBe('Printing')
   expect(p.slot).toBeUndefined()
-  expect(p.accent).toBe('#e9ecee')
+  expect(p.color).toBeUndefined()
 })

@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'preact/hooks'
 import type { ComponentChildren } from 'preact'
 import { gadget, rgb, spools, type Tile } from './modules'
-import { clock, duration, value, type Panel } from './panel'
+import { Trace } from './Traces'
+import { meters } from './trends'
+import { material } from './Rack'
+import { clock, duration, reading, value, type Panel } from './panel'
 import { cause } from './live'
 import { Preview, type PanelProps } from './PrinterPanel'
 
 /** Stable order for the tab list and keyboard navigation. */
-export const tabs = ['Job', 'Filament', 'Checks', 'Printer', 'Activity']
+const tabs = ['Printer', 'Job', 'Filament', 'Checks', 'Activity'] as const
+/** Use tab names for destinations so changing the display order cannot retarget an action. */
+export type Tab = (typeof tabs)[number]
 
 /** Keep unavailable observations distinct from false and zero. */
 function Row({ name, children }: { name: string; children: ComponentChildren }) {
@@ -57,13 +62,13 @@ function Job({ p }: { p: Panel }) {
       <Row name="Slice estimate">
         {plate?.estimated_seconds != null ? duration(Math.round(plate.estimated_seconds / 60)) : '—'}
       </Row>
-      <Row name="First layer">{value(plate?.first_layer_seconds, ' s')}</Row>
+      <Row name="First layer">{reading(plate?.first_layer_seconds, ' s')}</Row>
       <Row name="Objects">{meta?.objects?.reduce((n, o) => n + o.count, 0)}</Row>
-      <Row name="Planned material">{value(plate?.weight_g, ' g')}</Row>
+      <Row name="Planned material">{reading(plate?.weight_g, ' g')}</Row>
       {meta?.materials?.map((m) => (
         <Row key={m.id} name={m.type ?? '—'}>
-          <i class="swatch" style={{ background: rgb({ ...m, loaded: true }) }} /> {value(m.used_g, ' g')} ·{' '}
-          {value(m.used_m, ' m')}
+          <i class="swatch" style={{ background: rgb({ ...m, loaded: true }) }} /> {reading(m.used_g, ' g')} ·{' '}
+          {reading(m.used_m, ' m')}
         </Row>
       ))}
       <details>
@@ -88,43 +93,57 @@ function Job({ p }: { p: Panel }) {
 }
 
 /** Selecting a spool for inspection never changes the reported active tray. */
-function Filament({ t }: { t: Tile }) {
-  // Use a label including both unit and slot.
-  const [chosen, choose] = useState('')
-  // Always read current slot data, not an old copy.
-  const slots = spools(t)
-  // Restore the active or first available selection if a unit disappears.
-  const selected = slots.find((s) => s.label === chosen) ?? slots.find((s) => s.active) ?? slots[0]
+function Filament({ p, chosen, inspect }: PanelProps) {
+  // Resolve the current report on every update, including when a unit is removed.
+  const slots = spools(p.t)
+  // Default to the selected feeder only when its identity is unambiguous.
+  const selected = slots.find((s) => s.label === chosen) ?? p.slot ?? slots[0]
   if (!selected) return <p>No filament data available.</p>
   return (
     <>
-      {t.ams?.map((u) => (
-        <Row key={u.id} name={'AMS ' + (u.id + 1)}>
-          {value(u.temp, ' °C')} · {value(u.humidity, '%')} humidity
-        </Row>
-      ))}
-      <div class="spools">
-        {slots.map((s) => (
-          <button key={s.label} aria-pressed={s === selected} onClick={() => choose(s.label)}>
-            <span class="spool" style={{ backgroundColor: rgb(s) }} />
-            {s.label}
-            <strong>{s.loaded ? (s.material ?? 'Loaded') : s.loaded === false ? 'Empty' : 'Unknown'}</strong>
-            {s.fault ? 'Check slot' : s.active ? 'Active' : value(s.loaded ? s.remain : undefined, '%')}
-          </button>
-        ))}
-      </div>
       <h2>{selected.label}</h2>
-      <Row name="Material">{selected.loaded ? selected.material : '—'}</Row>
+      {selected.fault && <p>Slot error</p>}
+      {p.status !== 'Stale' && p.status !== 'Offline' && p.slot?.label === selected.label && <p>Active</p>}
+      <Row name="Material">{material(selected)}</Row>
       <Row name="Brand">{selected.loaded ? selected.sub_brand : '—'}</Row>
       <Row name="Color">{rgb(selected)}</Row>
       <Row name="Remaining">{value(selected.loaded ? selected.remain : undefined, '%')}</Row>
       <Row name="Nozzle range">
-        {selected.loaded
-          ? value(selected.nozzle_temp_min, '°') + ' to ' + value(selected.nozzle_temp_max, '°')
+        {selected.loaded && selected.nozzle_temp_min != null && selected.nozzle_temp_max != null
+          ? selected.nozzle_temp_min + ' to ' + selected.nozzle_temp_max + ' °C'
           : '—'}
       </Row>
+      {p.t.ams?.map((u) => (
+        <div class="spools" key={u.id}>
+          <strong>AMS {u.id + 1}</strong>
+          {slots
+            .filter((s) => s.unit === u)
+            .map((s) => (
+              <button
+                class="btn"
+                key={s.id}
+                aria-label={s.label + ' · ' + material(s)}
+                aria-pressed={s.label === selected.label}
+                onClick={() => inspect(s.label)}
+              >
+                <i class="swatch" style={{ background: rgb(s) }} />
+                {s.id + 1}
+              </button>
+            ))}
+        </div>
+      ))}
+      {p.t.ext_spool && (
+        <button class="btn" aria-pressed={!selected.unit} onClick={() => inspect('External spool')}>
+          External spool
+        </button>
+      )}
     </>
   )
+}
+
+/** Show probabilities and thresholds on the same percentage scale. */
+function percent(n?: number) {
+  return reading(n == null ? undefined : n * 100, '%')
 }
 
 /** Separate quality, monitoring availability and the outcome of intervention. */
@@ -209,18 +228,18 @@ function Checks({ p, send, record }: PanelProps) {
       {c && (
         <details>
           <summary>Findings and thresholds</summary>
-          <Row name="Occupied bed score">{c.p_occupied}</Row>
-          <Row name="First layer threshold">{l?.cutoff}</Row>
-          <Row name="Minimum first layer clarity">{l?.min_clarity}</Row>
-          <Row name="Clear bed score">{c.p_clear}</Row>
-          <Row name="Clarity">{c.p_assessable}</Row>
-          <Row name="Threshold">{c.cutoff}</Row>
-          <Row name="Minimum clarity">{c.min_clarity}</Row>
-          <Row name="First layer clarity">{l?.p_assessable}</Row>
-          <Row name="Detached">{l?.p_detached}</Row>
-          <Row name="Tangled">{l?.p_tangled}</Row>
-          <Row name="Nozzle blob">{l?.p_nozzle_blob}</Row>
-          <Row name="Incomplete material">{l?.p_incomplete}</Row>
+          <Row name="Occupied bed score">{percent(c.p_occupied)}</Row>
+          <Row name="First layer threshold">{percent(l?.cutoff)}</Row>
+          <Row name="Minimum first layer clarity">{percent(l?.min_clarity)}</Row>
+          <Row name="Clear bed score">{percent(c.p_clear)}</Row>
+          <Row name="Clarity">{percent(c.p_assessable)}</Row>
+          <Row name="Threshold">{percent(c.cutoff)}</Row>
+          <Row name="Minimum clarity">{percent(c.min_clarity)}</Row>
+          <Row name="First layer clarity">{percent(l?.p_assessable)}</Row>
+          <Row name="Detached">{percent(l?.p_detached)}</Row>
+          <Row name="Tangled">{percent(l?.p_tangled)}</Row>
+          <Row name="Nozzle blob">{percent(l?.p_nozzle_blob)}</Row>
+          <Row name="Incomplete material">{percent(l?.p_incomplete)}</Row>
           <Row name="Pause">{l?.pause}</Row>
         </details>
       )}
@@ -229,26 +248,38 @@ function Checks({ p, send, record }: PanelProps) {
 }
 
 /** Measurements and accessories remain available when other modules are absent. */
-function Printer({ t, live }: { t: Tile; live: boolean }) {
+function Printer({ p, record, history }: PanelProps) {
+  // Charts describe recent measurements, not future targets.
+  const t = p.t,
+    live = !!history
   return (
     <>
+      <small class="chartScale flex justify-between">
+        <span>5 min ago</span>
+        <span>Now</span>
+      </small>
+      {meters.map((meter, i) => {
+        // Preserve targets and readings even before a trace exists.
+        const n = [t.nozzle_temp, t.bed_temp, t.chamber_temp, t.pandapwr?.power_w][i],
+          target = [t.nozzle_target, t.bed_target][i]
+        return (
+          <div class="curve" key={meter} data-meter={meter}>
+            <Row name={meter}>
+              {reading(n, meter === 'Power' ? ' W' : ' °C')}
+              {target != null && target > 0 ? ' / ' + reading(target) : ''}
+            </Row>
+            <Trace wide samples={record.samples} meter={meter} />
+          </div>
+        )
+      })}
       <h2>{t.model}</h2>
-      <Row name="Nozzle / target">
-        {value(t.nozzle_temp, '°')} / {value(t.nozzle_target, '°')}
-      </Row>
-      <Row name="Bed / target">
-        {value(t.bed_temp, '°')} / {value(t.bed_target, '°')}
-      </Row>
-      <Row name="Chamber">{value(t.chamber_temp, ' °C')}</Row>
       <Row name="Panda Breath">{t.pandabreath?.link}</Row>
       {t.pandabreath && (
         <Row name={t.pandabreath.trend ?? 'Accessory'}>
-          {value(t.pandabreath.chamber_c, '°')} · {value(t.pandabreath.rate_c_per_min, ' °C/min')}
+          {reading(t.pandabreath.chamber_c)} · {reading(t.pandabreath.rate_c_per_min, ' °C/min')}
         </Row>
       )}
-      <Row name="Panda Power">
-        {t.pandapwr?.link ?? '—'} · {value(t.pandapwr?.power_w, ' W')}
-      </Row>
+      <Row name="Panda Power">{t.pandapwr?.link ?? '—'}</Row>
       <Row name="Speed">
         {t.speed_profile ?? '—'} · {value(t.speed_percent, '%')}
       </Row>
@@ -269,7 +300,7 @@ function Printer({ t, live }: { t: Tile; live: boolean }) {
         <Row name="Timelapse">{t.timelapse}</Row>
         <Row name="Native first layer">{t.first_layer_inspection}</Row>
         <Row name="Native spaghetti detection">{t.spaghetti_detection}</Row>
-        <Row name="Report age">{value(t.freshness?.last_report_age_seconds, ' s')}</Row>
+        <Row name="Report age">{reading(t.freshness?.last_report_age_seconds, ' s')}</Row>
         <Row name="Frame age">
           {value(t.frame_age_seconds == null ? undefined : Math.round(t.frame_age_seconds), ' s')}
         </Row>
@@ -398,21 +429,22 @@ function Activity({ p, history }: PanelProps) {
 }
 
 /** One roving tab stop, with each selection owned by its printer. */
-export function Inspector(props: PanelProps & { tab: number; select: (tab: number) => void }) {
+export function Inspector(props: PanelProps & { tab: Tab; select: (tab: Tab) => void }) {
   // Render one panel without remounting the camera.
   const { p, tab, select } = props
   return (
     <aside>
-      <div role="tablist" aria-label="Printer details">
+      <div class="nav nav-underline" role="tablist" aria-label="Printer details">
         {tabs.map((label, i) => (
           <button
             key={label}
             role="tab"
+            class={'nav-link' + (label === tab ? ' active' : '')}
             id={'tab' + i}
             aria-controls="details"
-            aria-selected={i === tab}
-            tabIndex={i === tab ? 0 : -1}
-            onClick={() => select(i)}
+            aria-selected={label === tab}
+            tabIndex={label === tab ? 0 : -1}
+            onClick={() => select(label)}
             onKeyDown={(e) => {
               // Clamp Home and End and wrap both arrow directions.
               const next = (
@@ -420,7 +452,7 @@ export function Inspector(props: PanelProps & { tab: number; select: (tab: numbe
               )[e.key]
               if (next != null) {
                 e.preventDefault()
-                select(next)
+                select(tabs[next])
                 document.getElementById('tab' + next)?.focus()
               }
             }}
@@ -429,15 +461,15 @@ export function Inspector(props: PanelProps & { tab: number; select: (tab: numbe
           </button>
         ))}
       </div>
-      <div role="tabpanel" id="details" aria-labelledby={'tab' + tab} tabIndex={0}>
-        {tab === 0 ? (
+      <div role="tabpanel" id="details" aria-labelledby={'tab' + tabs.indexOf(tab)} tabIndex={0}>
+        {tab === 'Printer' ? (
+          <Printer {...props} />
+        ) : tab === 'Job' ? (
           <Job p={p} />
-        ) : tab === 1 ? (
-          <Filament t={p.t} />
-        ) : tab === 2 ? (
+        ) : tab === 'Filament' ? (
+          <Filament {...props} />
+        ) : tab === 'Checks' ? (
           <Checks {...props} />
-        ) : tab === 3 ? (
-          <Printer t={p.t} live={!!props.history} />
         ) : (
           <>
             <h2>Current issues</h2>

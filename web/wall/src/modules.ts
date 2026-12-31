@@ -287,15 +287,16 @@ export function spools(t: Tile) {
   )
   // Preserve unit identity even when only one unit is present.
   const slots = (t.ams ?? []).flatMap((unit) =>
-    unit.slots.map((slot) => ({
-      ...slot,
+    [0, 1, 2, 3].map((id) => ({
+      ...unit.slots.find((slot) => slot.id === id),
+      id,
       unit,
-      label: 'AMS ' + (unit.id + 1) + ' · Slot ' + (slot.id + 1),
-      fault: faults.has(unit.id + ':' + slot.id),
+      label: 'AMS ' + (unit.id + 1) + ' · Slot ' + (id + 1),
+      fault: faults.has(unit.id + ':' + id),
     })),
   )
   return t.ext_spool
-    ? [...slots, { ...t.ext_spool, unit: undefined, label: 'External', fault: false }]
+    ? [...slots, { ...t.ext_spool, unit: undefined, label: 'External spool', fault: false }]
     : slots
 }
 

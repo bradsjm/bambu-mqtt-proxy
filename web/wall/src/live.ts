@@ -1,5 +1,6 @@
 import type { Tile } from './modules'
 import { observe, type Snapshot } from './panel'
+import { measure } from './trends'
 
 /** Keep the reported cause without a redundant JavaScript exception prefix. */
 export function cause(e: unknown) {
@@ -108,7 +109,14 @@ export function update(last: Snapshot, tiles: Tile[], now: number): Snapshot {
       tiles.map((tile) => {
         // Empty response order and membership come from the proxy, not storage.
         const prior = Object.hasOwn(last.records, tile.serial) ? last.records[tile.serial] : undefined
-        return [tile.serial, { tile, history: observe(tile, prior?.tile, prior?.history) }]
+        return [
+          tile.serial,
+          {
+            tile,
+            history: observe(tile, prior?.tile, prior?.history),
+            samples: measure(tile, now, prior?.samples),
+          },
+        ]
       }),
     ),
   }
@@ -120,7 +128,10 @@ export function stale(last: Snapshot, error?: string): Snapshot {
     ...last,
     error,
     records: Object.fromEntries(
-      Object.entries(last.records).map(([id, r]) => [id, { ...r, history: { stale: true, colors: {} } }]),
+      Object.entries(last.records).map(([id, r]) => [
+        id,
+        { ...r, samples: [], history: { stale: true, colors: {} } },
+      ]),
     ),
   }
 }

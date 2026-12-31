@@ -17,7 +17,8 @@ Use a separate `web/wall/` package. Local tooling: Bun 1.4.2 and Node 22.24.0. T
 | Motion 15.1.0, `@dnd-kit/dom` 0.5.4 | Use [motion/mini](https://motion.dev/docs/animate) on DOM nodes. Use [DOM sortable](https://dndkit.com/) for grip drag and keyboard reorder. Avoid React wrappers. |
 | `number-flow` 0.6.2, `torph` 0.2.0 | Test framework-independent exports for changing numbers and labels. Require stable widths and a single accessible value. Otherwise use static text. |
 | `@base-ui/react` 1.10.0 | Requires React and React DOM peers. Test menus, dialogs, switches, sliders and tooltips before adoption. |
-| Liveline 0.0.7 | React peer. Test a focus-only temperature trace. Preserve real gaps. Show measured values without a chart if incompatible. |
+| Tabler Core 1.8.8 | Inline the local CSS between the Tailwind reset and utilities. Use native controls without Tabler JavaScript. |
+| Microcharts 0.20.0 | Use the Sparkline component with Preact aliases. Preserve gaps in the series. |
 | Sonner 2.0.8, cmdk 1.1.1, next-themes 0.4.6 | React peers. Exclude from the pilot. Use inline feedback, direct actions and system theme. Never rely on transient alerts. |
 | Zustand 5.1.1, class-variance-authority 0.7.1, clsx 2.1.1 | Vanilla store and class utilities are possible without React. Start with a Preact reducer and CSS data attributes. No second store. Do not install the unrelated `cva` package. |
 | `@playwright/test` 1.66.1 | Development only. Test geometry, focus, camera connections and network isolation. |
@@ -42,7 +43,7 @@ Use pure `derivePanel(tile, observations, now)` in `web/wall/src/panel.ts`. Retu
 
 Combine `problems[].codes`, display alerts and detection findings. Preserve severity, complete messages and links. Cover `needsAttention` in `internal/camera/camwall.html:847–860`. Avoid duplicate findings.
 
-Scope observations to serial and `started_at`. Invalidate continuity on job replacement, changed name, regressing progress or lost updates. Never use filename alone as proof. If identity is uncertain, show current state without a recovery claim. Store at most one color change per integer percent through completion. Buffer at most 300 one-second temperature samples for the focused printer. Reset on switch and leave gaps. Do not infer energy, material sufficiency, safe removal temperature or collection.
+Scope job observations to serial and `started_at`. Invalidate continuity on job replacement, changed name, regressing progress or lost updates. Never use filename alone as proof. If identity is uncertain, show current state without a recovery claim. Store at most one color change per integer percent through completion. Keep up to 300 one-second temperature and power samples per serial in memory across jobs, idle periods and Focus changes. Reset on lost updates, disconnect, removal or clock reversal. Break traces at missing readings and gaps over three seconds. Compare the start and end of the latest continuous segment. Changes below 0.5 °C or 10 W count as stable. Do not infer energy, material sufficiency, safe removal temperature or collection.
 
 ## Phase 4: integrate the live client
 
