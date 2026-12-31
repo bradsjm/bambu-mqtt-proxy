@@ -114,7 +114,7 @@ export function commands(
         continue
       }
       // All pending actions see the same connected report.
-      const { tile: t, history } = fleet.records[id]
+      const { tile: t, stale } = fleet.records[id]
       for (const [action, e] of group) {
         // Job-independent lamp commands do not require a print start.
         const changed =
@@ -130,7 +130,7 @@ export function commands(
           continue
         }
         if (e.retired) continue
-        if (!t.connected || history.stale) {
+        if (!t.connected || stale) {
           e.controller?.abort()
           e.controller = undefined
           e.until = undefined
@@ -151,8 +151,8 @@ export function commands(
     const fleet = current()
     if (document.hidden || !Object.hasOwn(fleet.records, id)) return
     // Do not allow an old callback to bypass UI availability.
-    const { tile: t, history } = fleet.records[id]
-    if (!t.connected || history.stale) return
+    const { tile: t, stale } = fleet.records[id]
+    if (!t.connected || stale) return
     // Capture the desired effect before crossing the async boundary.
     const { action, profile, token, on } = c
     // Detection uses a separate session contract and endpoint.
@@ -171,7 +171,7 @@ export function commands(
         return
     } else if (
       !label(action) ||
-      !derivePanel(t, history, fleet.now).controls.includes(action) ||
+      !derivePanel(t, stale, fleet.now).controls.includes(action) ||
       (action === 'light' && typeof on !== 'boolean') ||
       (action === 'speed' && !profiles.includes(profile ?? ''))
     )

@@ -8,17 +8,12 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
-    "@microcharts/react": "0.20.0",
     "preact": "11.3.0",
-    "motion": "15.1.0",
     "@dnd-kit/dom": "0.5.4"
   },
   "devDependencies": {
     "@fontsource-variable/mona-sans": "6.0.2",
     "@phosphor-icons/core": "2.1.1",
-    "@tabler/core": "1.8.8",
-    "@tailwindcss/cli": "4.3.5",
-    "tailwindcss": "4.3.5",
     "@types/bun": "1.5.0",
     "typescript": "7.1.2",
     "@playwright/test": "1.66.1"

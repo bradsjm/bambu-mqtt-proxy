@@ -1,5 +1,5 @@
 import type { Tile } from './modules'
-import { observe, profiles, type Device, type Command, type Snapshot } from './panel'
+import { profiles, type Device, type Command, type Snapshot } from './panel'
 
 /** Fixture clock advances only with the operator's chosen sample. */
 export const steps = [
@@ -264,16 +264,8 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
   // Independently simulated peers stay available while Atlas advances.
   const records: Record<string, Device> = {}
   if (['Waiting for status', 'No printers'].includes(condition)) return { records, step, condition, now }
-  // The preview can be entered midway through a sample.
-  let tile = atlas(0)
-  // Consecutive observations establish history when seeking forward.
-  let history = observe(tile)
-  for (let i = 1; i <= step; i++) {
-    // Process every change, not just the destination.
-    const next = atlas(i)
-    history = observe(next, tile, history)
-    tile = next
-  }
+  // The preview can be entered midway through a print.
+  let tile = atlas(step)
   // Camera frames are independent of control or status connectivity.
   let image = [
     'empty',
@@ -288,10 +280,8 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     'full',
     'empty',
   ][step]
-  if (condition === 'Lost updates') history = { stale: true, colors: {} }
   if (condition === 'Thermal trip') {
     tile.bed_temp = 117
-    history.falling = false
     tile.modules = {
       safety: {
         alerts: [
@@ -312,15 +302,14 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
   if (condition === 'Atlas disconnected') {
     tile.connected = false
     tile.frame_age_seconds = 80
-    history = observe(tile)
   }
   if (condition === 'New job') {
     tile = { ...atlas(3), started_at: time(159) }
     tile.detection = { ...tile.detection!, session_id: 'vase-2' }
-    history = observe(tile)
     image = 'base'
   }
-  if (condition !== 'Atlas removed') records[tile.serial] = { tile, history, image: image && frame(image) }
+  if (condition !== 'Atlas removed') 
+    records[tile.serial] = { tile, stale: condition === 'Lost updates', image: image && frame(image) }
   // A minimal printer lacks power, checks and an AMS.
   const pico: Tile = {
     serial: 'SIM-PICO',
@@ -337,8 +326,8 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     activity: [],
     ext_spool: { id: 0, active: true, loaded: true, material: 'PETG', color: '244BD5FF' },
   }
-  records[pico.serial] = { tile: pico, history: observe(pico), image: frame('empty') }
-  // A late join has no observed material history.
+  records[pico.serial] = { tile: pico, image: frame('empty') }
+  // A long print needs a finish estimate on another day.
   const nova: Tile = {
     ...pico,
     name: 'Nova',
@@ -376,7 +365,7 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     ],
     modules: { drybox: { readings: [{ text: 'Dry box · 28% humidity' }] } },
   }
-  records[nova.serial] = { tile: nova, history: observe(nova), image: frame('lamp') }
+  records[nova.serial] = { tile: nova, image: frame('lamp') }
   // The last frame is deliberately retained and labeled.
   const echo: Tile = {
     ...pico,
@@ -389,11 +378,11 @@ export function sample(step = 4, condition = 'Normal'): Fleet {
     nozzle_temp: 180,
     bed_temp: 45,
   }
-  records[echo.serial] = { tile: echo, history: observe(echo), image: frame('blue') }
+  records[echo.serial] = { tile: echo, image: frame('blue') }
   // Seed a deterministic five-minute window ending at the recorded readings.
   const end = condition === 'New job' ? Date.parse(time(160)) : now
   for (const r of Object.values(records)) {
-    if (!r.tile.connected || r.history.stale) continue
+    if (!r.tile.connected || r.stale) continue
     r.samples = windowSamples(r.tile, end)
   }
   return { records, step, condition, now: end }
@@ -439,7 +428,7 @@ export function command(f: Fleet, serial: string, request: Command, reply = fals
   const record = f.records[serial]
   if (
     !record ||
-    record.history.stale ||
+    record.stale ||
     !record.tile.connected ||
     (reply ? record.pending !== request : record.pending && request.action !== 'stop')
   )
@@ -528,7 +517,6 @@ export function command(f: Fleet, serial: string, request: Command, reply = fals
     image,
     pending: reply ? undefined : request,
     feedback,
-    history: observe(t, record.tile, record.history),
   }
   return {
     ...f,

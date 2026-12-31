@@ -225,10 +225,6 @@ Open `http://<host>:8080/config` to edit the YAML file at `-config` (default `ba
 
 ## HTTP Endpoints
 
-To try the pilot, open `/wall-next` with cameras enabled. **Commands affect real printers.** Use **Wall settings** to set panel size, live streams, and snapshot interval. Use `/wall-next?kiosk=1` to hide the toolbar. Return to `/camwall` at any time. The pilot stores its own display preferences in the browser.
-
-To try the controls without sending commands, use the [offline simulator](docs/wall-architecture.md#phase-3-prove-the-frontend-without-a-printer).
-
 Health, camera, and MCP endpoints share one always-on HTTP listener (port `8080` by default). When `camera.enabled: false`, only health, `/config`, activity, and MCP (unless disabled) are served.
 
 | Endpoint | Purpose |
@@ -237,7 +233,6 @@ Health, camera, and MCP endpoints share one always-on HTTP listener (port `8080`
 | `/livez`, `/readyz` | `200 ok` once serving (printer state deliberately excluded so clients stay connected while printers recover) |
 | `/status` | JSON `{"status":"ok","upstreams":{"<serial>":true\|false}}` plus `detection` and `platecheck` sections when active |
 | `/camwall` | Multi-printer camera wall dashboard |
-| `/wall-next` | Pilot wall with live printer controls; select a camera to open Focus |
 | `/camera/status` | Per-printer display state (no credentials), polled every second; includes 20 newest activity entries and `activity_total` |
 | `/camera/{serial}/snapshot` | Single JPEG frame (P1/A1 native; X1/P2S/H2-series converted server-side with FFmpeg) |
 | `/camera/{serial}/stream` | Live multipart MJPEG stream (same model support as snapshot) |
@@ -251,25 +246,29 @@ Health, camera, and MCP endpoints share one always-on HTTP listener (port `8080`
 
 ### Camera Wall
 
-Open `http://<host>:8080/camwall` for a responsive grid of live camera tiles, print progress, temperatures, loaded filaments, job end status, and official Bambu problem messages.
+Open `http://<host>:8080/camwall` for live cameras, time left, temperatures, filament, controls, and official Bambu problem messages. To try it without a printer, use the [offline simulator](docs/wall-architecture.md#simulator).
 
-- **Fleet chips and focus:** Top-bar chips count and filter printers by state, including **needs attention** (failed prints, serious alerts, plate-check warnings, and AI warnings/pause attempts). Click any camera to focus full-width; drag the grip (or use arrow keys when focused) to reorder.
-- **Stream budget:** Focused cameras and active prints hold live MJPEG streams (up to 4 visible, connected printers by default on HTTP/1; 1–16 configurable on HTTP/2 or HTTP/3). Idle visible tiles refresh snapshots; background tabs and disconnected printers hold no camera connection.
-- **URL parameters:** `?kiosk=1` hides the top bar and requests a Screen Wake Lock (HTTPS or `localhost` only); `?maxLive=` and `?interval=` override stored browser settings. All layout and display settings stay in browser local storage.
+- **Overview:** The header names printers that need attention and the next print to finish. With four or more printers, filters show each state, including **Needs attention** (failed prints, printer problems, plate-check warnings, and Gadget warnings or pause attempts). Drag the grip or use the arrow keys to reorder printers.
+- **Printer detail:** Select a camera for a larger view with filament, checks, print file facts, five-minute trends, and activity.
+- **Full screen:** The full screen button shows every printer with large finish times for a shared display. Select the sliders button on a printer for its controls.
+- **Stream budget:** The open camera and active prints hold live MJPEG streams (up to 4 visible, connected printers by default on HTTP/1; 1–16 configurable on HTTP/2 or HTTP/3). Idle visible tiles refresh snapshots; background tabs and disconnected printers hold no camera connection.
+- **URL parameters:** `?kiosk=1` starts in the full screen layout without wall buttons and requests a Screen Wake Lock (HTTPS or `localhost` only); `?maxLive=` and `?interval=` override stored browser settings. All layout and display settings stay in browser local storage.
 
 <details>
-<summary><b>Camera wall controls, details drawer, HMS catalog, and liveness</b></summary>
+<summary><b>Camera wall controls, printer detail, HMS catalog, and liveness</b></summary>
 
-- **Controls (`POST /control/{serial}`):** Each tile provides labelled controls for pause/resume, chamber light, speed profile, and emergency stop. Request body:
+- **Controls (`POST /control/{serial}`):** Each printer has labelled controls for pause/resume, chamber light, speed profile, and stop. Request body:
 
   ```json
   {"action": "light|pause|resume|speed|stop", "on": true, "profile": "silent|standard|sport|ludicrous"}
   ```
 
-  `on` is required for `light`; `profile` is required for `speed`. Responses: `200` `{"serial":"...","action":"...","sent":true}`; `400` invalid body, unknown action, missing `on`, or bad profile; `404` unknown printer; `502` command could not be sent; `503` printer disconnected. Errors return `{"error":"..."}`. There is no authentication and the API does not ask for confirmation (`stop` sends immediately; the wall UI asks once). Buttons show progress until the printer reports the effect, alerting if it takes longer than 15 seconds.
-- **Tiles and ended prints:** Each tile shows color-coded state, progress, remaining time, temperatures, module readings, and loaded filament. Ended prints show whether they finished, failed, or were cancelled and when (prints ended before proxy startup show the latest possible time, or `Ended` if the printer no longer reports a result). Build-plate check, over-temperature stop, and AI alerts join the printer problem banner.
-- **Details drawer:** Opens sliced job facts, the AMS drawing, print checks, printer facts, constituent error descriptions with individual Bambu reference links, and the recent activity log (up to 50 in-memory entries per printer with `Look up` links).
-- **Settings dialog:** Sets live-stream cap (1–4, or 1–16 on HTTP/2 or HTTP/3), snapshot interval (2–60 s), tile size, open-all-details toggle, and keep-screen-awake.
+  `on` is required for `light`; `profile` is required for `speed`. Responses: `200` `{"serial":"...","action":"...","sent":true}`; `400` invalid body, unknown action, missing `on`, or bad profile; `404` unknown printer; `502` command could not be sent; `503` printer disconnected. Errors return `{"error":"..."}`. There is no authentication and the API does not ask for confirmation (`stop` sends immediately; the wall UI asks once). A control stays disabled until the printer reports the effect. The wall reports a missing confirmation after 15 seconds.
+- **Readings:** Temperatures use heat bars with a target mark. Power uses a trend line, and the Gadget score uses ten coloured segments. The [design](DESIGN.md#values) lists every scale.
+- **Ended prints:** Show whether they finished, failed, or were cancelled and when. Prints ended before proxy startup show the latest possible time, or `Ended` if the printer no longer reports a result.
+- **Problems:** Build-plate check, over-temperature stop, and Gadget alerts join the printer problems. Select a problem for every message, code, and Bambu reference link.
+- **Printer detail:** **Now** shows filament, checks, and printer facts. **Job** shows the print file. **History** shows trends and up to 50 in-memory events.
+- **Settings:** Tile size, automatic sorting, live-stream cap (1–4, or 1–16 on HTTP/2 or HTTP/3), snapshot interval (2–60 s), and keep-screen-awake.
 - **State and liveness:** Polls `/camera/status` every second while visible. Liveness follows upstream MQTT connection state (`freshness.fresh`), so a connected printer stays live through report gaps (`freshness.last_report_age_seconds` is diagnostic only).
 - **HMS catalog:** Downloads official English per-model messages from `e.bambulab.com` using the printer's real serial prefix (not its alias) and optionally caches them in an `hms/` directory beside the YAML file. Download failures keep cached messages (or retry after 1 minute); cache write failures keep messages in memory so no writable volume is required. Screen and health codes with the same module prefix share a problem banner as a presentation heuristic.
 - **Privacy:** Camera and wall endpoints are unauthenticated by design; state endpoints never include credentials.

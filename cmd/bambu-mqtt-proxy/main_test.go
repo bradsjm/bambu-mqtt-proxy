@@ -374,21 +374,19 @@ func TestStartupFailureServesConfigPageWithError(t *testing.T) {
 	if !probeOK(url + "/livez") {
 		t.Fatal("/livez does not serve in the failure mode")
 	}
-	checkWallsAbsent(t, url)
+	checkWallAbsent(t, url)
 	c.stop(t)
 }
 
-func TestWallsRequireCamera(t *testing.T) {
-	checkWallsAbsent(t, contractServe(t, "01P00AWALLTEST", false, ""))
+func TestWallRequiresCamera(t *testing.T) {
+	checkWallAbsent(t, contractServe(t, "01P00AWALLTEST", false, ""))
 }
 
-func checkWallsAbsent(t *testing.T, url string) {
+func checkWallAbsent(t *testing.T, url string) {
 	t.Helper()
-	for _, path := range []string{"/camwall", "/wall-next"} {
-		code, _ := contractRequest(t, 3*time.Second, http.MethodGet, url+path, "", "")
-		if code != http.StatusNotFound {
-			t.Errorf("GET %s = %d, want 404", path, code)
-		}
+	code, _ := contractRequest(t, 3*time.Second, http.MethodGet, url+"/camwall", "", "")
+	if code != http.StatusNotFound {
+		t.Errorf("GET /camwall = %d, want 404", code)
 	}
 }
 

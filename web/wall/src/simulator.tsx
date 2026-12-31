@@ -61,7 +61,7 @@ function Simulator() {
             <option key={c}>{c}</option>
           ))}
         </select>
-        <div class="flex gap-1">
+        <div>
           <button aria-label="Reset sample" onClick={() => seek(0, 'Normal')}>
             <Icon name="arrow-counter-clockwise" />
           </button>

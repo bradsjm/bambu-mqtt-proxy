@@ -60,9 +60,10 @@ const display: Display = {
     <>
       {'wakeLock' in navigator && (
         <label>
-          Keep screen awake
+          Keep the screen awake
           <input
             type="checkbox"
+            role="switch"
             checked={awake}
             onChange={(e) => {
               displayError = ''
@@ -70,22 +71,6 @@ const display: Display = {
             }}
           />
         </label>
-      )}
-      {document.fullscreenEnabled && (
-        <button
-          onClick={async () => {
-            try {
-              if (document.fullscreenElement) await document.exitFullscreen()
-              else await document.documentElement.requestFullscreen()
-              displayError = ''
-            } catch (e) {
-              displayError = 'Full screen unavailable: ' + cause(e)
-            }
-            draw()
-          }}
-        >
-          {document.fullscreenElement ? 'Exit full screen' : 'Enter full screen'}
-        </button>
       )}
       {displayError && <p role="status">{displayError}</p>}
     </>

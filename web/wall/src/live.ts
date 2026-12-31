@@ -1,5 +1,5 @@
 import type { Tile } from './modules'
-import { observe, type Snapshot } from './panel'
+import type { Snapshot } from './panel'
 import { measure } from './trends'
 
 /** Keep the reported cause without a redundant JavaScript exception prefix. */
@@ -101,7 +101,7 @@ export async function history(serial: string, signal: AbortSignal) {
   return data.events.slice(0, 50)
 }
 
-/** Replace the complete snapshot, keeping only continuous observations. */
+/** Replace the complete snapshot, keeping only the recent measurements. */
 export function update(last: Snapshot, tiles: Tile[], now: number): Snapshot {
   return {
     now,
@@ -113,7 +113,6 @@ export function update(last: Snapshot, tiles: Tile[], now: number): Snapshot {
           tile.serial,
           {
             tile,
-            history: observe(tile, prior?.tile, prior?.history),
             samples: measure(tile, now, prior?.samples),
           },
         ]
@@ -130,7 +129,7 @@ export function stale(last: Snapshot, error?: string): Snapshot {
     records: Object.fromEntries(
       Object.entries(last.records).map(([id, r]) => [
         id,
-        { ...r, samples: [], history: { stale: true, colors: {} } },
+        { ...r, samples: [], stale: true },
       ]),
     ),
   }

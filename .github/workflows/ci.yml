@@ -23,7 +23,7 @@ jobs:
       - run: bun run typecheck
       - run: bun test src
       - run: bun run build
-      - run: git diff --exit-code -- ../../internal/camera/wall-next.html
+      - run: git diff --exit-code -- ../../internal/camera/camwall.html
       - run: bun run playwright install --with-deps chromium firefox webkit
       - run: bun run test:browser
 

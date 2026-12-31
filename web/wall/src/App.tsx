@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { animate } from 'motion/mini'
 import { DragDropManager, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { Sortable, isSortable } from '@dnd-kit/dom/sortable'
-import { Inspector, Issues, type Tab } from './Inspector'
+import { Reference } from './Detail'
+import { clock } from './format'
 import { PrinterPanel, Icon, type PanelProps } from './PrinterPanel'
-import { derivePanel, type Panel } from './panel'
+import { attention, derivePanel, summary, type Panel } from './panel'
 import type { Snapshot, Command } from './panel'
 import type { ComponentChildren } from 'preact'
 
@@ -45,7 +45,7 @@ function preferences(): Preferences {
 
 /** A warning need not take a printer out of its state filter. */
 function matches(p: Panel, filter: string) {
-  if (filter === 'Attention') return p.issues.some((i) => i.rank < 6)
+  if (filter === 'Attention') return attention(p)
   if (p.status === 'Stale' || p.status === 'Offline') return filter === 'Offline'
   if (filter === 'Printing') return p.running
   if (filter === 'Preparing') return p.preparing
@@ -53,7 +53,7 @@ function matches(p: Panel, filter: string) {
   return filter === p.state
 }
 
-/** Dialogs identify the selected printer and job, never a grid position. */
+/** Questions identify the selected printer and job, never a grid position. */
 type Modal = {
   kind: 'stop' | 'issue'
   motion?: 'pause' | 'resume'
@@ -63,19 +63,15 @@ type Modal = {
   progress?: number
 }
 
-/** Native focus trapping, cancellation and explicit confirmation. */
-function Dialog({
-  modal,
+/** Show every problem in full without changing the printer. */
+function Problems({
   p,
   close,
-  stop,
   motion,
   emergency,
 }: {
-  modal: Modal
   p: Panel
   close: () => void
-  stop: () => void
   motion?: { action: 'pause' | 'resume'; send: () => void }
   emergency: string
 }) {
@@ -94,35 +90,37 @@ function Dialog({
         e.preventDefault()
         close()
       }}
-      aria-labelledby="question"
+      aria-labelledby="problems"
     >
-      <div class="issueBody" tabIndex={0}>
+      <div class="scroll" tabIndex={0}>
         {emergency && (
-          <p role="alert" class="urgent">
+          <p role="alert" class="emergency">
             {emergency}
           </p>
         )}
-        <h2 id="question">
-          {modal.kind === 'stop' ? 'Stop print on ' + p.t.name + '?' : p.t.name + ' · ' + p.status}
+        <h2 id="problems">
+          {p.t.name}: {p.issues.length === 1 ? '1 problem' : p.issues.length + ' problems'}
         </h2>
-        {modal.kind === 'stop' ? (
-          <p>{p.t.job_name ?? 'Unknown job'} · You cannot resume a stopped print.</p>
-        ) : (
-          <Issues p={p} />
+        {p.issues.map((i) => (
+          <p key={i.text}>{i.text}</p>
+        ))}
+        {p.t.problems?.flatMap((problem) =>
+          problem.codes.map((c) => (
+            <p key={c.code} class="muted">
+              {c.message} ({c.code}) <Reference url={c.url} />
+            </p>
+          )),
         )}
       </div>
-      <div class="flex justify-end gap-2">
-        {modal.kind === 'issue' && motion && (
-          <button onClick={motion.send}>{motion.action === 'pause' ? 'Pause' : 'Resume'}</button>
-        )}
-        <button autoFocus onClick={close}>
-          {modal.kind === 'stop' ? 'Cancel' : 'Close'}
-        </button>
-        {modal.kind === 'stop' && (
-          <button class="urgent" onClick={stop}>
-            Stop print
+      <div class="buttons">
+        {motion && (
+          <button type="button" class="act" onClick={motion.send}>
+            {motion.action === 'pause' ? 'Pause' : 'Resume'}
           </button>
         )}
+        <button type="button" class="act primary" autoFocus onClick={close}>
+          Close
+        </button>
       </div>
     </dialog>
   )
@@ -149,13 +147,17 @@ function Settings({
   return (
     <dialog class="settings" ref={ref} aria-labelledby="settings-title" onCancel={close}>
       {emergency && (
-        <p class="urgent" role="alert">
+        <p class="emergency" role="alert">
           {emergency}
         </p>
       )}
       <h2 id="settings-title">Wall settings</h2>
       {children}
-      <button onClick={close}>Close</button>
+      <div class="buttons">
+        <button type="button" class="act primary" onClick={close}>
+          Close
+        </button>
+      </div>
     </dialog>
   )
 }
@@ -204,7 +206,7 @@ function useGrips(key: string, move: (from: number, to: number) => void) {
 
 /** Live entry owns the camera transport and optional browser features. */
 export type Display = {
-  /** Hide wall furniture on unattended displays. */
+  /** Start in full screen layout and hide the wall buttons on unattended displays. */
   kiosk: boolean
   /** Protocol-dependent upper bound. */
   limit: number
@@ -214,7 +216,7 @@ export type Display = {
   sync: ReturnType<typeof import('./feeds').cameras>
   /** Reconcile wake lock with the persisted preference. */
   awake: (wanted: boolean) => void
-  /** Wake lock and full screen controls. */
+  /** Optional browser settings. */
   tools: (awake: boolean, change: (enabled: boolean) => void) => ComponentChildren
 }
 
@@ -234,22 +236,25 @@ export function App({
 }) {
   // User-controlled display options.
   const [prefs, setPrefs] = useState(preferences)
-  // Keep Tabler's palette synchronized with system appearance.
-  useLayoutEffect(() => {
-    // Theme changes do not need a fleet redraw.
-    const scheme = matchMedia('(prefers-color-scheme: dark)')
-    // Match native controls and the component palette.
-    const apply = () => {
-      document.documentElement.dataset.bsTheme = scheme.matches ? 'dark' : 'light'
-    }
-    apply()
-    scheme.addEventListener('change', apply)
-    return () => scheme.removeEventListener('change', apply)
-  }, [])
-  // Settings share the modal interaction lock with Stop.
+  // Settings share the interaction lock with the other questions.
   const [settings, showSettings] = useState(false)
-  // URL overrides last until the corresponding operator change.
+  // An unattended display cannot ask for browser full screen, but uses its layout.
   const kiosk = display?.kiosk
+  const [full, setFull] = useState(!!kiosk)
+  useEffect(() => {
+    // The browser can leave full screen without a click on the page.
+    const leave = () => {
+      if (!document.fullscreenElement && !kiosk) setFull(false)
+    }
+    document.addEventListener('fullscreenchange', leave)
+    return () => document.removeEventListener('fullscreenchange', leave)
+  }, [kiosk])
+  // The layout still fills the page where the browser does not offer full screen.
+  function toggleFull(on: boolean) {
+    setFull(on)
+    if (on) void document.documentElement.requestFullscreen?.().catch(() => {})
+    else if (document.fullscreenElement) void document.exitFullscreen()
+  }
   // Only accept whole seconds and stream counts within the supported range.
   const bounded = (key: 'maxLive' | 'interval', lo: number, hi: number, fallback: number) => {
     // A query parameter is local to this visit.
@@ -259,14 +264,8 @@ export function App({
   // Keep four slots by default even on multiplexed connections.
   const maxLive = bounded('maxLive', 1, display?.limit ?? 4, 4),
     interval = bounded('interval', 2, 60, 8)
-  // The zoomed printer can be outside the saved wall filter.
+  // The open printer can be outside the saved wall filter.
   const [focus, setFocus] = useState('')
-  // Remember the tab per printer, not the tab's position.
-  const [tabs, setTabs] = useState<Record<string, Tab>>({})
-  // Inspecting a position cannot change which feeder the printer uses.
-  const [inspected, setInspected] = useState<Record<string, string>>({})
-  // Return to the exact rack button on Back, even after the feed changed.
-  const opener = useRef<HTMLButtonElement | null>(null)
   // Modal identity is independent of auto-arrangement.
   const [modal, setModal] = useState<Modal | null>(null)
   // Preserve wall position and origin even after switching printers.
@@ -289,7 +288,7 @@ export function App({
   }, [cancelled])
   // Use the same selector instance per serial throughout this render.
   const panels: Record<string, Panel> = Object.fromEntries(
-    Object.entries(fleet.records).map(([id, r]) => [id, derivePanel(r.tile, r.history, fleet.now)]),
+    Object.entries(fleet.records).map(([id, r]) => [id, derivePanel(r.tile, r.stale, fleet.now)]),
   )
   useEffect(() => display?.awake(!!kiosk || prefs.wake === true), [display, kiosk, prefs.wake])
   useLayoutEffect(() => display?.sync(panels, focus, maxLive, interval))
@@ -316,9 +315,9 @@ export function App({
     last.current = sorted
   // Fleet additions and removals still take effect during a lock.
   const order = [...new Set([...last.current, ...sorted])].filter((id) => Object.hasOwn(panels, id))
-  // Filtering hides cards, never removes them from the focus switcher.
+  // Filtering hides cards, never removes them from the switcher or a shared display.
   const visible = order.filter(
-    (id) => !prefs.filters.length || prefs.filters.some((f) => matches(panels[id], f)),
+    (id) => full || !prefs.filters.length || prefs.filters.some((f) => matches(panels[id], f)),
   )
   // A trip must survive a filter, focus switch or modal.
   const emergency = manual
@@ -364,11 +363,14 @@ export function App({
   useLayoutEffect(() => {
     // Native dialog Escape must never also leave Focus.
     const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !modal && focus) setFocus('')
+      if (e.key !== 'Escape' || settings || modal?.kind === 'issue') return
+      if (modal) setModal(null)
+      else if (focus) setFocus('')
+      else if (full && !kiosk) toggleFull(false)
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
-  }, [modal, focus])
+  }, [modal, focus, full, settings])
   useLayoutEffect(() => {
     if (focus && !Object.hasOwn(panels, focus)) {
       announce('Printer removed. Returned to the wall.')
@@ -382,17 +384,15 @@ export function App({
     if (focus) {
       window.scrollTo(0, 0)
       // On a switch, keep keyboard navigation at the chosen printer.
-      const current = document.querySelector<HTMLButtonElement>('.rail [aria-current]')
+      const current = document.querySelector<HTMLButtonElement>('.switcher [aria-current]')
       if (switching) current?.focus({ preventScroll: true })
       else document.querySelector<HTMLButtonElement>('.back')?.focus({ preventScroll: true })
       current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-      // Keep the real aspect ratio and animate opacity only.
-      const node = document.querySelector<HTMLElement>('article:not([hidden]) .camera')
-      if (node && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        // Stop the previous transition immediately on switch.
-        const animation = animate(node, { opacity: [0.68, 1] }, { duration: 0.17 })
-        return () => animation.stop()
-      }
+      // Opacity shows the change without moving the camera.
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+        document
+          .querySelector<HTMLElement>('article:not([hidden]) .camera')
+          ?.animate({ opacity: [0.68, 1] }, 170)
     } else if (origin.current.serial) {
       // Look up by data rather than interpolating a serial into a selector.
       const card = Array.from(document.querySelectorAll<HTMLElement>('article:not([hidden])')).find(
@@ -400,7 +400,6 @@ export function App({
       )
       window.scrollTo(0, origin.current.scroll)
       ;(
-        (card?.contains(opener.current) ? opener.current : null) ??
         card?.querySelector<HTMLButtonElement>('.camera') ??
         document.querySelector<HTMLButtonElement>('.filters button')
       )?.focus({ preventScroll: true })
@@ -419,132 +418,144 @@ export function App({
       document.querySelectorAll<HTMLButtonElement>('article:not([hidden]) .grip')[to]?.focus(),
     )
   }
-  useGrips(!kiosk && !focus && !prefs.auto ? visible.join('|') : '', move)
+  // One printer has nothing to reorder.
+  const sortable = !full && !focus && !prefs.auto && visible.length > 1
+  useGrips(sortable ? visible.join('|') : '', move)
+  // Presentation changes never remount a printer.
+  const mode = focus ? 'detail' : full ? 'full' : 'wall'
   return (
-    <>
+    <div class="app" data-mode={mode}>
+      <h1 class="sr-only">Camera wall</h1>
       <span role="status" class="sr-only">
         {notice}
       </span>
       <div class="notices">
         {emergency && (
-          <div role="alert" class="emergency urgent">
+          <div role="alert" class="emergency">
             {emergency}
           </div>
         )}
         <div key="connection" class={fleet.error || cancelled ? 'connection' : 'sr-only'} role="status">
-          {cancelled && <div>Printer status changed. Stop not sent.</div>}
+          {cancelled && <div>The printer’s status changed. Stop was not sent.</div>}
           {fleet.error}
         </div>
       </div>
       {focus ? (
-        <nav class="flex items-center gap-2">
-          <button class="back" onClick={() => setFocus('')}>
-            <Icon name="arrow-left" />
-            Wall
+        <nav class="top">
+          <button type="button" class="back" onClick={() => setFocus('')}>
+            <Icon name="caret-left" />
+            All printers
           </button>
-          <div class="rail flex gap-2">
+          <div class="switcher">
             {order.map((id) => {
               // The switcher never mounts another frame.
               const p = panels[id]
               return (
                 <button
                   key={id}
+                  type="button"
                   aria-current={focus === id ? 'true' : undefined}
-                  title={p.status}
-                  aria-label={
-                    p.t.name +
-                    ' · ' +
-                    p.status +
-                    (p.progress == null ? '' : ' · ' + p.progress + '%') +
-                    ' ' +
-                    (p.issues[0]?.text ?? '')
-                  }
+                  title={p.label}
+                  data-tone={p.tone}
                   onClick={() => setFocus(id)}
                 >
-                  <span class="ring" style={{ '--pct': (p.progress ?? 0) + '%' }}>
-                    {p.issues.length ? <Icon name="warning-octagon" /> : null}
-                  </span>
+                  {attention(p) ? <Icon name="warning" /> : <i class="dot" />}
                   {p.t.name}
+                  <span class="sr-only">
+                    {[
+                      p.label,
+                      p.progress != null && Math.round(p.progress) + '%',
+                      attention(p) && 'needs attention',
+                    ]
+                      .filter(Boolean)
+                      .join(', ')}
+                  </span>
                 </button>
               )
             })}
           </div>
         </nav>
       ) : (
-        <header hidden={kiosk && !prefs.filters.length}>
-          <div hidden={kiosk} class="flex items-center justify-between gap-2 flex-wrap">
-            <h1>Printer wall</h1>
-            <div class="flex items-center gap-3 flex-wrap">
-              <label class="switch form-switch">
-                Auto-arrange
-                <input
-                  type="checkbox"
-                  role="switch"
-                  class="form-check-input"
-                  checked={prefs.auto}
-                  onChange={() => setPrefs({ ...prefs, auto: !prefs.auto })}
-                />
-              </label>
-              {display && (
-                <button aria-label="Wall settings" onClick={() => showSettings(true)}>
-                  <Icon name="gear-six" />
-                </button>
-              )}
-              <label class="size" hidden={!!display}>
+        <header>
+          <div class="top">
+            <p class="summary">{manual.length > 0 && !fleet.error && summary(manual.map((id) => panels[id]))}</p>
+            {full && <span class="clock">{clock(display ? Date.now() : fleet.now)}</span>}
+            {!kiosk && (
+              <button
+                type="button"
+                class="tool"
+                aria-label={full ? 'Exit full screen' : 'Full screen'}
+                onClick={() => toggleFull(!full)}
+              >
+                <Icon name={full ? 'corners-in' : 'corners-out'} />
+              </button>
+            )}
+            {!full && (
+              <button type="button" class="tool" aria-label="Settings" onClick={() => showSettings(true)}>
                 <Icon name="gear-six" />
-                {prefs.size}
-                <select
-                  aria-label="Panel size"
-                  value={prefs.size}
-                  onChange={(e) => setPrefs({ ...prefs, size: e.currentTarget.value })}
-                >
-                  {['Small', 'Default', 'Large'].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </select>
-              </label>
+              </button>
+            )}
+          </div>
+          {!full && (order.length > 3 || prefs.filters.length > 0) && (
+            <div class="filters">
+              <button
+                type="button"
+                aria-pressed={!prefs.filters.length}
+                onClick={() => setPrefs({ ...prefs, filters: [] })}
+              >
+                All {order.length}
+              </button>
+              {filters.map((f) => {
+                // Selected filters remain available even when their count reaches zero.
+                const active = prefs.filters.includes(f),
+                  count = order.filter((id) => matches(panels[id], f)).length
+                return (
+                  (active || count > 0) && (
+                    <button
+                      key={f}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        setPrefs({
+                          ...prefs,
+                          filters: active ? prefs.filters.filter((v) => v !== f) : [...prefs.filters, f],
+                        })
+                      }
+                    >
+                      <i class="dot" data-filter={f} />
+                      {f === 'Attention' ? 'Needs attention' : f} {count}
+                    </button>
+                  )
+                )
+              })}
             </div>
-          </div>
-          <div class="filters flex gap-1">
-            <button aria-pressed={!prefs.filters.length} onClick={() => setPrefs({ ...prefs, filters: [] })}>
-              All {order.length}
-            </button>
-            {filters.map((f) => {
-              // Selected filters remain available even when their count reaches zero.
-              const active = prefs.filters.includes(f)
-              return (
-                <button
-                  key={f}
-                  aria-pressed={active}
-                  onClick={() =>
-                    setPrefs({
-                      ...prefs,
-                      filters: active ? prefs.filters.filter((v) => v !== f) : [...prefs.filters, f],
-                    })
-                  }
-                >
-                  {f} {order.filter((id) => matches(panels[id], f)).length}
-                </button>
-              )
-            })}
-          </div>
+          )}
         </header>
       )}
       {!focus && !visible.length && (
         <div key="empty" class="emptyWall">
           {manual.length ? (
-            <button onClick={() => setPrefs({ ...prefs, filters: [] })}>Clear filters</button>
+            <>
+              <p>No printers match the filters.</p>
+              <button type="button" class="act" onClick={() => setPrefs({ ...prefs, filters: [] })}>
+                Clear filters
+              </button>
+            </>
           ) : fleet.condition === 'Waiting for status' ? (
             'Waiting for printer status…'
           ) : (
-            'No printers configured.'
+            <>
+              <p>No printers configured.</p>
+              <a href="/config">Proxy configuration</a>
+            </>
           )}
         </div>
       )}
       <div
         key="grid"
-        class={'gridwall ' + (focus ? 'focused' : '')}
+        class="gridwall"
         data-size={prefs.size}
+        style={{ '--columns': Math.ceil(Math.sqrt(visible.length)) }}
         onPointerOver={(e) => {
           if (e.pointerType === 'mouse') setHover(true)
         }}
@@ -560,14 +571,11 @@ export function App({
         {order.map((id) => {
           // All printer-specific handlers close over a serial, not a position.
           const p = panels[id],
-            selected = focus === id
-          // Tab choices are independent of the filter and camera.
-          const select = (tab: Tab) => setTabs({ ...tabs, [id]: tab })
-          // Use the selected slot only in the Filament inspector.
-          const tab = Object.hasOwn(tabs, id) ? tabs[id] : 'Printer'
+            selected = focus === id,
+            shown = focus ? selected : visible.includes(id)
           // Direct actions never fall through to a camera click.
           const open: PanelProps['open'] = (kind) => {
-            if (kind === 'stop' || kind === 'issue') {
+            if (kind !== 'camera') {
               halt?.()
               if (kind === 'stop') setCancelled(false)
               setModal({
@@ -582,53 +590,46 @@ export function App({
                 job: p.t.job_name,
                 progress: p.t.progress,
               })
-            } else {
-              if (!focus) {
-                origin.current = { serial: id, scroll: window.scrollY }
-                opener.current = null
-              }
-              select(kind === 'filament' ? 'Filament' : kind === 'job' ? 'Job' : 'Printer')
+            } else if (selected) setFocus('')
+            else {
+              origin.current = { serial: id, scroll: window.scrollY }
               setFocus(id)
             }
           }
-          // Share the exact same panel across wall and zoom.
-          const props: PanelProps = {
-            p,
-            focus: selected,
-            visible: focus ? selected : visible.includes(id),
-            record: fleet.records[id],
-            history,
-            open,
-            chosen: selected && tab === 'Filament' ? inspected[id] : undefined,
-            inspect: (slot, button) => {
-              setInspected({ ...inspected, [id]: slot })
-              if (button) {
-                open('filament')
-                if (!focus) opener.current = button
-                requestAnimationFrame(() => {
-                  // Jump to the inspector on stacked layouts without scrolling past the selected tab.
-                  const target = document.querySelector<HTMLButtonElement>(
-                    'article:not([hidden]) [role=tab][aria-selected=true]',
-                  )
-                  target?.focus({ preventScroll: true })
-                  if (target && matchMedia('(width < 936px)').matches) {
-                    // Leave room for any safety notice above the tab and selected slot.
-                    const top = document.querySelector('.notices')?.getBoundingClientRect().height ?? 0
-                    window.scrollBy(0, target.getBoundingClientRect().top - top - 8)
-                  } else target?.scrollIntoView({ block: 'nearest' })
-                })
-              }
-            },
-            send: (c) => send(id, c),
-          }
           return (
-            <article key={id} data-serial={id} hidden={focus ? !selected : !visible.includes(id)}>
-              <PrinterPanel {...props}>
-                {!focus && !kiosk && (
+            <article
+              key={id}
+              data-serial={id}
+              data-state={p.status}
+              data-tone={p.tone}
+              aria-label={p.t.name}
+              hidden={!shown}
+            >
+              <PrinterPanel
+                p={p}
+                mode={mode}
+                visible={shown}
+                record={fleet.records[id]}
+                history={history}
+                open={open}
+                send={(c) => send(id, c)}
+                confirm={
+                  modal?.kind === 'stop' && modal.serial === id
+                    ? {
+                        close: () => setModal(null),
+                        stop: () => {
+                          if (sameTarget && p.controls.includes('stop')) send(id, { action: 'stop' })
+                          setModal(null)
+                        },
+                      }
+                    : undefined
+                }
+              >
+                {sortable && (
                   <button
+                    type="button"
                     class="grip"
                     aria-label={'Move ' + p.t.name}
-                    disabled={prefs.auto}
                     onKeyDown={(e) => {
                       // Arrow keys reorder directly; only pointers use the drag manager.
                       const delta = (
@@ -644,44 +645,55 @@ export function App({
                   </button>
                 )}
               </PrinterPanel>
-              {selected && <Inspector {...props} tab={tab} select={select} />}
             </article>
           )
         })}
       </div>
-      {display && settings && (
+      {settings && (
         <Settings close={() => showSettings(false)} emergency={emergency}>
           <label>
-            Panel size
+            Tile size
             <select value={prefs.size} onChange={(e) => setPrefs({ ...prefs, size: e.currentTarget.value })}>
               {['Small', 'Default', 'Large'].map((s) => (
                 <option key={s}>{s}</option>
               ))}
             </select>
           </label>
-          {(['maxLive', 'interval'] as const).map((key) => (
-            <label key={key}>
-              {key === 'maxLive' ? 'Live streams' : 'Snapshot interval (s)'}
-              <select
-                value={key === 'maxLive' ? maxLive : interval}
-                onChange={(e) => {
-                  display.query.delete(key)
-                  setPrefs({ ...prefs, [key]: Number(e.currentTarget.value) })
-                }}
-              >
-                {Array.from({ length: key === 'maxLive' ? display.limit : 59 }, (_, i) => (
-                  <option key={i}>{i + (key === 'maxLive' ? 1 : 2)}</option>
-                ))}
-              </select>
-            </label>
-          ))}
-          {display.tools(prefs.wake === true, (wake) => setPrefs({ ...prefs, wake }))}
-          <a href="/config">Proxy settings</a>
+          <label>
+            Sort printers automatically
+            <input
+              type="checkbox"
+              role="switch"
+              checked={prefs.auto}
+              onChange={() => setPrefs({ ...prefs, auto: !prefs.auto })}
+            />
+          </label>
+          <p class="muted">Problems first, then the earliest finish.</p>
+          {display &&
+            (['maxLive', 'interval'] as const).map((key) => (
+              <label key={key}>
+                {key === 'maxLive' ? 'Live streams' : 'Snapshot interval'}
+                <select
+                  value={key === 'maxLive' ? maxLive : interval}
+                  onChange={(e) => {
+                    display.query.delete(key)
+                    setPrefs({ ...prefs, [key]: Number(e.currentTarget.value) })
+                  }}
+                >
+                  {Array.from({ length: key === 'maxLive' ? display.limit : 59 }, (_, i) => (
+                    <option key={i} value={i + (key === 'maxLive' ? 1 : 2)}>
+                      {key === 'maxLive' ? i + 1 : i + 2 + ' s'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          {display?.tools(prefs.wake === true, (wake) => setPrefs({ ...prefs, wake }))}
+          {display && <a href="/config">Proxy configuration</a>}
         </Settings>
       )}
-      {modal && target && (
-        <Dialog
-          modal={modal}
+      {modal?.kind === 'issue' && target && (
+        <Problems
           p={target}
           emergency={emergency}
           close={() => setModal(null)}
@@ -700,12 +712,8 @@ export function App({
                 }
               : undefined
           }
-          stop={() => {
-            if (sameTarget && target.controls.includes('stop')) send(modal.serial, { action: 'stop' })
-            setModal(null)
-          }}
         />
       )}
-    </>
+    </div>
   )
 }

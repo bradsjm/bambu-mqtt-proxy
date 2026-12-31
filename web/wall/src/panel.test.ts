@@ -2,11 +2,16 @@
 // Go tests exercise the server, not these UI selectors or the local action reducer.
 import { expect, test } from 'bun:test'
 import { command, sample, steps } from './fixtures'
-import { clock, derivePanel, duration, gadget, observe } from './panel'
+import { duration, grams, reading, split, when, words } from './format'
+import { attention, derivePanel, gadget, headline, summary, times } from './panel'
 import { spools, rgb } from './modules'
 
 const id = 'SIM-ATLAS'
 const atlas = (step: number) => sample(step).records[id].tile
+const panel = (step: number, condition?: string) => {
+  const { records, now } = sample(step, condition)
+  return derivePanel(records[id].tile, records[id].stale, now)
+}
 
 test('replay follows reports, distinguishing a loaded slot from motion', () => {
   const states = [
@@ -24,22 +29,21 @@ test('replay follows reports, distinguishing a loaded slot from motion', () => {
   ]
   expect(steps).toHaveLength(states.length)
   states.forEach((state, i) => {
-    const { records, now } = sample(i)
-    const { tile, history } = records[id]
-    const p = derivePanel(tile, history, now)
+    const p = panel(i)
     expect(p.status).toBe(state)
     if (i === 6 || i === 7) {
       expect(p.eta).toBeUndefined()
-      expect(p.action).toBe(i === 6 ? 'How to fix' : 'Resume')
+      expect(p.controls).toContain('resume')
       expect(p.slot?.fault).toBe(i === 6)
       expect(p.progress).toBe(71)
+      expect(p.remaining).toBe(i === 6 ? '37m' : '34m')
     }
   })
-  expect(sample(9).records[id].history.colors).toEqual({ 0: '#069E87', 60: '#EDAB16' })
-  expect(sample(10).records[id].history.colors).toEqual({})
+  // The operation, not the generic state, labels a preparing printer.
+  expect(panel(2).label).not.toBe(panel(2).state)
 })
 
-test('preparing and disconnected reports cannot imply live motion or an ETA', () => {
+test('stale, disconnected and unknown reports cannot imply live motion or a finish time', () => {
   const t = atlas(4)
   for (const edit of [
     { print_state: 'PREPARE' },
@@ -47,42 +51,53 @@ test('preparing and disconnected reports cannot imply live motion or an ETA', ()
     { layer_num: 0 },
     { print_state: null },
     { print_state: 'UNKNOWN' },
-  ]) {
-    const p = derivePanel({ ...t, ...edit }, { colors: {} }, 0)
-    expect(p.progress).toBeUndefined()
-    expect(p.eta).toBeUndefined()
-  }
+  ])
+    expect(derivePanel({ ...t, ...edit }, false, 0).progress).toBeUndefined()
+  for (const edit of [
+    { print_state: null },
+    { print_state: 'UNKNOWN' },
+    { remaining_minutes: undefined },
+    // The previous job leaves zero minutes behind while the next one prepares.
+    { print_state: 'PREPARE', remaining_minutes: 0 },
+  ])
+    expect(derivePanel({ ...t, ...edit }, false, 0).eta).toBeUndefined()
   for (const stale of [false, true]) {
-    const p = derivePanel({ ...t, connected: stale }, { colors: {}, stale }, 0)
+    const p = derivePanel({ ...t, connected: stale }, stale, 0)
     expect(p.controls).toEqual([])
     expect(p.eta).toBeUndefined()
+    expect(attention(p)).toBe(false)
   }
-  expect(derivePanel({ ...t, remaining_minutes: undefined }, { colors: {} }, 0).eta).toBeUndefined()
 })
 
-test('observations never bridge unknown history or job replacement', () => {
-  const a = atlas(4),
-    b = atlas(8),
-    h = observe(a)
-  expect(h.colors).toEqual({ 44: '#069E87' })
-  for (const changed of [
-    { serial: 'different' },
-    { started_at: undefined },
-    { started_at: 'another' },
-    { progress: 12 },
-    { job_name: 'another' },
-  ]) {
-    expect(observe({ ...b, ...changed }, a, h).colors[44]).toBeUndefined()
-  }
-  expect(observe(b, a, { ...h, stale: true }).colors[44]).toBeUndefined()
-  expect(rgb({ loaded: true, color: 'invalid!' })).toBeUndefined()
+test('wire colors from printers and print files are valid, and slot faults keep their address', () => {
+  expect(rgb('069e87ff')).toBe('#069E87')
+  expect(rgb('#161616')).toBe('#161616')
+  expect(rgb('invalid!')).toBeUndefined()
+  expect(rgb('red;background:url(x)')).toBeUndefined()
   expect(
     spools(atlas(6))
       .filter((s) => s.fault)
       .map((s) => s.id),
   ).toEqual([1])
-  expect(rgb({ loaded: true, color: '069e87ff' })).toBe('#069E87')
-  expect(gadget({ ...a.detection!, age_seconds: 121 })).toBe('9/10 · >2 min')
+})
+
+test('Gadget scores keep their band, and a missing score explains itself', () => {
+  const d = atlas(4).detection!
+  expect(gadget(d)).toMatchObject({ band: 'good', score: 9, old: false })
+  expect(gadget({ ...d, quality: 5 }).band).toBe('fair')
+  expect(gadget({ ...d, quality: 3 }).band).toBe('poor')
+  expect(gadget({ ...d, age_seconds: 121 }).old).toBe(true)
+  for (const edit of [
+    { enabled: false },
+    { suspended: true },
+    { camera_lost: true },
+    { quality: undefined },
+    { quality: undefined, state: 'idle' },
+  ]) {
+    const result = gadget({ ...d, ...edit })
+    expect(result.score).toBeUndefined()
+    expect(result.text).not.toBe('')
+  }
 })
 
 test('one local command per printer, delayed responses, supersession and token rejection', () => {
@@ -113,7 +128,7 @@ test('one local command per printer, delayed responses, supersession and token r
 
 test('monitoring history cannot block the next printer action', () => {
   const f = sample(7)
-  const { tile, history } = f.records[id]
+  const { tile } = f.records[id]
   tile.detection = {
     ...tile.detection!,
     pause_state: 'confirmed',
@@ -122,12 +137,11 @@ test('monitoring history cannot block the next printer action', () => {
     warning: true,
   }
   tile.problems = [{ severity: 'info', message: 'Notice', codes: [] }]
-  expect(derivePanel(tile, history, f.now).action).toBe('Resume')
   const request = { action: 'resume' }
   const r = command(command(f, id, request), id, request, true).records[id]
   expect(r.pending).toBeUndefined()
-  expect(derivePanel(r.tile, r.history, f.now).action).toBe('Pause')
-  expect(derivePanel(r.tile, r.history, f.now).issues).toEqual([])
+  expect(derivePanel(r.tile, r.stale, f.now).controls).toContain('pause')
+  expect(derivePanel(r.tile, r.stale, f.now).issues).toEqual([])
   const lost = sample(7, 'Camera unavailable')
   const resumed = command(command(lost, id, request), id, request, true)
   const toggle = { action: 'monitor', token: resumed.records[id].tile.detection!.session_id }
@@ -136,30 +150,59 @@ test('monitoring history cannot block the next printer action', () => {
   const enabled = command(command(disabled, id, toggle), id, toggle, true)
   for (const snapshot of [sample(4, 'Camera unavailable'), resumed, enabled]) {
     const record = snapshot.records[id]
-    const panel = derivePanel(record.tile, record.history, snapshot.now)
-    expect(panel.state).toBe('Printing')
-    expect(panel.issues.map((i) => i.rank)).toEqual([5])
-    expect(gadget(record.tile.detection)).toBe('No camera')
+    const p = derivePanel(record.tile, record.stale, snapshot.now)
+    expect(p.state).toBe('Printing')
+    expect(p.issues.map((i) => i.rank)).toEqual([5])
     expect(record.image).toBe('')
   }
 })
 
-test('finish times cross midnight without losing the day', () => {
+test('times name another day and never show an ended print as recent', () => {
   const start = new Date(2026, 5, 12, 23, 30).getTime()
-  expect(clock(start + 90 * 60000, start)).toBe('+1d 01:00')
-  expect(duration(1530 * 60)).toBe('1 day 1 hr')
+  expect(when(start + 90 * 60000, start)).toBe('tomorrow 01:00')
+  expect(when(start, start)).toBe('23:30')
+  expect(when(start - 24 * 3600000, start)).toBe('yesterday 23:30')
+  const t = { ...atlas(4), remaining_minutes: 90 }
+  const p = derivePanel(t, false, start)
+  expect(p.remaining).toBe('1h 30m')
+  // The large value holds only the time; its label carries the day.
+  expect(times(p).map(([, value]) => value)).toEqual(['01:00', '1h 30m'])
+  for (const text of [headline(p)[1], times(p)[0][0], summary([p])]) expect(text).toContain('tomorrow')
+  expect(derivePanel({ ...t, remaining_minutes: 0 }, false, start).remaining).toBe('<1m')
 })
 
-test('slice and report durations use human units and preserve missing values', () => {
-  expect(duration()).toBe('—')
-  expect(duration(0)).toBe('0 sec')
-  expect(duration(59.7)).toBe('1 min')
-  expect(duration(701)).toBe('11 min 41 sec')
-  expect(duration(4320)).toBe('1 hr 12 min')
-  expect(duration(93600)).toBe('1 day 2 hr')
+test('the summary names printers that need attention, then the next finish', () => {
+  const { records, now } = sample(6)
+  const panels = Object.values(records).map((r) => derivePanel(r.tile, r.stale, now))
+  expect(summary(panels)).toMatch(/Atlas.*Nova/)
+  // Idle and offline printers have nothing to announce.
+  expect(summary(panels)).not.toMatch(/Pico|Echo/)
 })
 
-test('warnings retain reported state; muted active feeds use neutral color', () => {
+test('every formatter rounds and preserves a missing value', () => {
+  expect([219.84375, 0, undefined, null, NaN].map((n) => reading(n))).toEqual(['220°', '0°', '—', '—', '—'])
+  expect(reading(0.4000000059, ' mm', 2)).toBe('0.4 mm')
+  expect([54.04, 8.29, undefined].map(grams)).toEqual(['54 g', '8.3 g', '—'])
+  expect([undefined, -1, 0, 59.7, 701.01, 3599, 4320, 86399, 93600].map(duration)).toEqual([
+    '—',
+    '—',
+    '0s',
+    '1m',
+    '12m',
+    '1h 00m',
+    '1h 12m',
+    '1d',
+    '1d 2h',
+  ])
+  for (const name of ['supertack_plate', 'hardened_steel']) expect(words(name)).not.toContain('_')
+  expect(split('Bed reached 117.5 °C. Check the printer now.')).toEqual([
+    'Bed reached 117.5 °C',
+    'Check the printer now.',
+  ])
+  expect(split('Jam')).toEqual(['Jam', ''])
+})
+
+test('warnings retain the reported state, and two active feeders name none', () => {
   const a = atlas(4)
   const p = derivePanel(
     {
@@ -167,15 +210,14 @@ test('warnings retain reported state; muted active feeds use neutral color', () 
       detection: { ...a.detection!, warning: true },
       ext_spool: { id: 0, active: true, loaded: true, color: '00FF00FF' },
     },
-    { colors: {} },
+    false,
     0,
   )
   expect(p.issues.map((issue) => issue.rank)).toEqual([4])
   for (const flags of [{ suspended: true }, { camera_lost: true }, { state: 'degraded' }]) {
-    const interrupted = derivePanel({ ...a, detection: { ...a.detection!, ...flags } }, { colors: {} }, 0)
+    const interrupted = derivePanel({ ...a, detection: { ...a.detection!, ...flags } }, false, 0)
     expect(interrupted.issues.map((issue) => issue.rank)).toEqual([5])
   }
   expect(p.state).toBe('Printing')
   expect(p.slot).toBeUndefined()
-  expect(p.color).toBeUndefined()
 })

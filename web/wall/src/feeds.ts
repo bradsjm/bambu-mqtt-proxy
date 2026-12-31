@@ -1,5 +1,6 @@
 import { cause } from './live'
-import { duration, type Panel } from './panel'
+import { duration } from './format'
+import type { Panel } from './panel'
 
 /** HTTP/1 needs connections for status, snapshots and controls. */
 const multiplexed = /^h[23]/.test(
@@ -181,7 +182,7 @@ export function cameras() {
       // A sequence can be absent until the first frame arrives.
       const age = at && (Date.now() - at) / 1000
       if (!feed.img.hidden && age != null && (feed.stale || age * 1000 > 3 * interval || feed.error))
-        feed.note('Last frame · ' + duration(age) + (feed.error ? ' · Retrying…' : ''))
+        feed.note('Last frame ' + duration(age) + ' ago' + (feed.error ? '. Retrying…' : ''))
       else feed.note(feed.error || (feed.img.hidden ? 'Loading camera…' : ''))
     }
   }

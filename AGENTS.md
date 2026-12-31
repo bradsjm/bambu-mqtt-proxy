@@ -64,7 +64,7 @@ Subscribe to `printer.Store` for report events. Keep the callback synchronous an
 - Keep `State`, `Display`, and tool handlers safe for concurrent use, non-blocking, and free of network work. The wall polls `/camera/status` every second, so values may change on every poll.
 - Start every route pattern with an HTTP method.
 - Do not add capability-specific fields, imports, or branches to core packages. If the contract cannot express a need, extend the contract generically for all modules.
-- Add module markup to `camwall.html` or `config.html` only when `Display` or `config.PrinterSetting` cannot express it. The detection AI controls and the config section forms are such cases.
+- Add module markup to `web/wall/src` or `config.html` only when `Display` or `config.PrinterSetting` cannot express it. The detection AI controls and the config section forms are such cases.
 
 ### Accepted cross-module knowledge
 
@@ -96,6 +96,7 @@ The upstream device is a printer with a bare-bones ESP32 MQTT broker, not a gene
 | --- | --- |
 | `cmd/bambu-mqtt-proxy/` | Application entry point and service wiring |
 | `internal/` | Core packages (config, broker, routing, printer, camera, activity, control, HTTP, health, MCP, TLS) and one package per module (`detection`, `jobpreview`, `notification`, `pandabreath`, `pandapwr`, `platecheck`, `safety`) |
+| `web/wall/` | Camera wall source, simulator, and browser tests |
 | `internal/integration/` | End-to-end tests with fake printers and MQTT clients |
 | `tools/capturereports` | Report replay fixture extractor (`internal/printer/testdata`) |
 | `.github/workflows/` | CI checks and multi-architecture image publishing |
@@ -109,9 +110,10 @@ go test -race -p 1 ./...
 go vet ./...
 test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
 docker buildx build --platform linux/amd64,linux/arm64 -t bambu-mqtt-proxy .
+(cd web/wall && bun install --frozen-lockfile && bun run typecheck && bun test src && bun run build && bun run test:browser)
 ```
 
-CI runs the formatting check, `go vet ./...`, and `go test -race -p 1 ./...` on pushes to `main` and pull requests.
+CI runs the formatting check, `go vet ./...`, `go test -race -p 1 ./...`, and the camera wall checks on pushes to `main` and pull requests.
 
 ## Code Conventions & Common Patterns
 
@@ -121,7 +123,7 @@ CI runs the formatting check, `go vet ./...`, and `go test -race -p 1 ./...` on 
 - Wrap startup errors with operation context using `%w`. Log errors on asynchronous paths that cannot return them to the caller.
 - Keep MQTT payloads byte-for-byte unchanged. Apply routing and access rules in broker hooks, not in payload transformations.
 - Treat printer serials and configured topic filters as routing keys. `internal/routing/topic.go` defines the accepted topic grammar.
-- Keep the embedded camera wall (`internal/camera/camwall.html`) a single self-contained file: inline CSS, JS, and SVG, with no external assets, frameworks, or build step.
+- Do not edit `internal/camera/camwall.html`. `bun run build` in `web/wall` generates it from `web/wall/src` as one self-contained file. Commit it with its sources. Follow `DESIGN.md` for the design and `docs/wall-architecture.md` for the code.
 
 **Browser Support:** The camera wall targets current evergreen browsers (latest Chrome, Edge, Firefox, and Safari, including iOS Safari). Use current web platform features natively without polyfills or legacy fallbacks. APIs a browser gates on context, such as Screen Wake Lock (secure origins only) or Fullscreen (unavailable on iPhone), must be feature-detected and degrade by hiding or disabling the control.
 
@@ -145,7 +147,7 @@ These rules apply to all code. Fix code that breaks them when you change it.
 
 ## Runtime/Tooling Preferences
 
-Use Go `1.26.5` and Go modules, as declared in `go.mod`. No other package manager or lint tool is configured. The container build uses `CGO_ENABLED=0` and supports `linux/amd64` and `linux/arm64`.
+Use Go `1.26.5` and Go modules, as declared in `go.mod`. The camera wall in `web/wall` uses Bun `1.4.2`. No other package manager or lint tool is configured. The container build uses `CGO_ENABLED=0` and supports `linux/amd64` and `linux/arm64`.
 
 The YAML file is the configuration; only `BMBPX_HTTP_PORT` and `BMBPX_LOG_LEVEL` override `http.port` and `log.level`. Use `config.example.yaml` for supported settings. Do not commit `bambu-mqtt-proxy.yaml` or printer credentials.
 

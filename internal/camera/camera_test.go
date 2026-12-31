@@ -385,44 +385,42 @@ func TestCamWallRoutesServeEmbeddedWall(t *testing.T) {
 	mux := http.NewServeMux()
 	renderer.RegisterStatus(mux)
 
-	wallReq := httptest.NewRequest(http.MethodGet, "/camwall", nil)
-	wallResp := httptest.NewRecorder()
-	mux.ServeHTTP(wallResp, wallReq)
-	if wallResp.Code != http.StatusOK {
-		t.Fatalf("GET /camwall = %d, want 200", wallResp.Code)
+	wall := func(method, encoding, validator string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/camwall", nil)
+		req.Header.Set("Accept-Encoding", encoding)
+		req.Header.Set("If-None-Match", validator)
+		resp := httptest.NewRecorder()
+		mux.ServeHTTP(resp, req)
+		return resp
 	}
-	if wallResp.Header().Get("Cache-Control") != "no-cache" {
-		t.Errorf("GET /camwall Cache-Control = %q", wallResp.Header().Get("Cache-Control"))
+	page := wall(http.MethodGet, "", `W/"other"`)
+	tag := page.Header().Get("ETag")
+	if page.Code != http.StatusOK || !strings.HasPrefix(tag, "W/") || page.Header().Get("Vary") != "Accept-Encoding" ||
+		page.Header().Get("Cache-Control") != "no-cache" || !strings.HasPrefix(page.Header().Get("Content-Type"), "text/html") ||
+		!strings.Contains(page.Body.String(), "/camera/status") || strings.Contains(page.Body.String(), "SIM-ATLAS") {
+		t.Fatalf("GET /camwall: %d %v", page.Code, page.Header())
 	}
-	if !strings.HasPrefix(wallResp.Header().Get("Content-Type"), "text/html") {
-		t.Errorf("GET /camwall Content-Type = %q", wallResp.Header().Get("Content-Type"))
+	for _, encoding := range []string{"", "gzip"} {
+		head := wall(http.MethodHead, encoding, "")
+		if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Encoding") != encoding || head.Header().Get("ETag") != tag {
+			t.Errorf("HEAD /camwall: %d %v", head.Code, head.Header())
+		}
+		cached := wall(http.MethodGet, encoding, tag)
+		if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 {
+			t.Errorf("conditional GET /camwall: %d, %d bytes", cached.Code, cached.Body.Len())
+		}
 	}
-	if wallResp.Header().Get("Vary") != "Accept-Encoding" {
-		t.Errorf("GET /camwall Vary = %q, want Accept-Encoding", wallResp.Header().Get("Vary"))
+	compressed := wall(http.MethodGet, "gzip", "")
+	reader, err := gzip.NewReader(compressed.Body)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if wallResp.Header().Get("ETag") == "" {
-		t.Error("GET /camwall is missing its ETag")
-	}
-	if !strings.Contains(wallResp.Body.String(), "/camera/status") {
-		t.Fatal("embedded wall does not poll camera status")
-	}
-	gzipReq := httptest.NewRequest(http.MethodGet, "/camwall", nil)
-	gzipReq.Header.Set("Accept-Encoding", "gzip")
-	gzipResp := httptest.NewRecorder()
-	mux.ServeHTTP(gzipResp, gzipReq)
-	if gzipResp.Code != http.StatusOK || gzipResp.Header().Get("Content-Encoding") != "gzip" {
-		t.Fatalf("GET /camwall gzip = %d %q", gzipResp.Code, gzipResp.Header().Get("Content-Encoding"))
-	}
-	condReq := httptest.NewRequest(http.MethodGet, "/camwall", nil)
-	condReq.Header.Set("Accept-Encoding", "gzip")
-	condReq.Header.Set("If-None-Match", gzipResp.Header().Get("ETag"))
-	condResp := httptest.NewRecorder()
-	mux.ServeHTTP(condResp, condReq)
-	if condResp.Code != http.StatusNotModified || condResp.Body.Len() != 0 {
-		t.Fatalf("GET /camwall conditional = %d with %d body bytes, want 304 with none", condResp.Code, condResp.Body.Len())
+	defer reader.Close()
+	if decoded, err := io.ReadAll(reader); err != nil || !bytes.Equal(decoded, page.Body.Bytes()) {
+		t.Fatalf("/camwall gzip does not match the plain response: %v", err)
 	}
 	for path, want := range map[string]string{"/favicon.ico": "image/x-icon", "/apple-touch-icon.png": "image/png"} {
-		if !strings.Contains(wallResp.Body.String(), `href="`+path+`"`) {
+		if !strings.Contains(page.Body.String(), `href="`+path+`"`) {
 			t.Errorf("embedded wall does not link %s", path)
 		}
 		iconResp := httptest.NewRecorder()
@@ -430,41 +428,6 @@ func TestCamWallRoutesServeEmbeddedWall(t *testing.T) {
 		if iconResp.Code != http.StatusOK || iconResp.Header().Get("Content-Type") != want || iconResp.Body.Len() == 0 {
 			t.Errorf("GET %s = %d %q (%d bytes), want 200 %q", path, iconResp.Code, iconResp.Header().Get("Content-Type"), iconResp.Body.Len(), want)
 		}
-	}
-
-	pilot := func(method, encoding, validator string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, "/wall-next", nil)
-		req.Header.Set("Accept-Encoding", encoding)
-		req.Header.Set("If-None-Match", validator)
-		resp := httptest.NewRecorder()
-		mux.ServeHTTP(resp, req)
-		return resp
-	}
-	page := pilot(http.MethodGet, "", wallResp.Header().Get("ETag"))
-	tag := page.Header().Get("ETag")
-	if page.Code != http.StatusOK || !strings.HasPrefix(tag, "W/") || page.Header().Get("Vary") != "Accept-Encoding" ||
-		page.Header().Get("Cache-Control") != "no-cache" || !strings.HasPrefix(page.Header().Get("Content-Type"), "text/html") ||
-		!strings.Contains(page.Body.String(), "/camera/status") || strings.Contains(page.Body.String(), "SIM-ATLAS") {
-		t.Fatalf("pilot response: %d %v", page.Code, page.Header())
-	}
-	for _, encoding := range []string{"", "gzip"} {
-		head := pilot(http.MethodHead, encoding, "")
-		if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Encoding") != encoding || head.Header().Get("ETag") != tag {
-			t.Errorf("pilot HEAD: %d %v", head.Code, head.Header())
-		}
-		cached := pilot(http.MethodGet, encoding, tag)
-		if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 {
-			t.Errorf("conditional pilot GET: %d, %d bytes", cached.Code, cached.Body.Len())
-		}
-	}
-	compressed := pilot(http.MethodGet, "gzip", "")
-	reader, err := gzip.NewReader(compressed.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	if decoded, err := io.ReadAll(reader); err != nil || !bytes.Equal(decoded, page.Body.Bytes()) {
-		t.Fatalf("pilot gzip did not match plain response: %v", err)
 	}
 
 	overlayResp := httptest.NewRecorder()

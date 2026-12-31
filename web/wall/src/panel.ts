@@ -1,4 +1,5 @@
-import { findings, rgb, spools, type Tile } from './modules'
+import { clock, day, duration, reading, when, words } from './format'
+import { findings, spools, type Tile } from './modules'
 
 /** The profile names match the control endpoint. */
 export const profiles = ['silent', 'standard', 'sport', 'ludicrous']
@@ -7,8 +8,8 @@ export const profiles = ['silent', 'standard', 'sport', 'ludicrous']
 export type Device = {
   /** Reported evidence for this serial. */
   tile: Tile
-  /** Continuity with preceding reports. */
-  history: Observations
+  /** Updates from the proxy stopped, independently of the printer link. */
+  stale?: boolean
   /** Last five minutes of measurements, independent of job identity. */
   samples?: import('./trends').Sample[]
   /** Only the simulator provides a static image. */
@@ -34,16 +35,6 @@ export type Snapshot = {
   error?: string
 }
 
-/** Session history only. Never fill an unseen section from the slicer. */
-export type Observations = {
-  /** Color at each observed change, by whole percentage. */
-  colors: Record<number, string>
-  /** Proxy update loss is independent of the printer link. */
-  stale?: boolean
-  /** Requires a lower bed measurement on the same job. */
-  falling?: boolean
-}
-
 /** A usable identity needs a start time, not just a filename. */
 export function sameJob(a: Tile, b: Tile) {
   return (
@@ -62,24 +53,6 @@ function selected(t: Tile) {
   // The external spool can also be active.
   const active = spools(t).filter((s) => s.active)
   return active.length === 1 ? active[0] : undefined
-}
-
-/** Record at most one change per whole percent and discard discontinuities. */
-export function observe(t: Tile, previous?: Tile, history?: Observations): Observations {
-  if (!t.connected || !t.started_at || t.print_state === 'IDLE') return { colors: {} }
-  // Only adjacent samples can prove a cooling trend.
-  const continuous = previous && !history?.stale && sameJob(previous, t)
-  // Clone before recording a newly selected material.
-  const colors = continuous ? { ...history?.colors } : {}
-  // Missing colors must not extend the previous segment.
-  const color = rgb(selected(t)) ?? '#9ca5a8'
-  if (t.print_state === 'RUNNING' && t.progress != null && Object.values(colors).at(-1) !== color)
-    colors[Math.max(0, Math.min(100, Math.floor(t.progress)))] = color
-  return {
-    colors,
-    falling:
-      !!continuous && previous.bed_temp != null && t.bed_temp != null && t.bed_temp < previous.bed_temp,
-  }
 }
 
 /** Prioritize observed state over retained layer numbers and estimates. */
@@ -116,186 +89,194 @@ function phase(t: Tile) {
   }
 }
 
-/** Display a measured value without manufacturing a zero. */
-export function value(n: number | undefined | null, unit = '') {
-  return n == null ? '—' : n + unit
+/** A Gadget score with its band, or only the words that explain a missing score. */
+export type Assessment = {
+  /** Short label for a reading. */
+  text: string
+  /** Color band of the score. */
+  band?: 'good' | 'fair' | 'poor'
+  /** Whole number from 1 to 10. */
+  score?: number
+  /** The score no longer describes the current print. */
+  old?: boolean
 }
 
-/** Round only presentation values; keep full precision for comparisons and charts. */
-export function reading(n: number | null | undefined, unit = ' °C', digits = 1) {
-  return n == null || !Number.isFinite(n) ? '—' : Number(n.toFixed(digits)) + unit
+/** Gadget's result, or the reason that there is none. */
+export function gadget(d: NonNullable<Tile['detection']>): Assessment {
+  // A suspended account outranks the reported worker state.
+  const text = !d.enabled
+    ? 'Off'
+    : d.suspended
+      ? 'Suspended'
+      : d.camera_lost
+        ? 'No view'
+        : d.quality == null
+          ? ({ idle: 'On', monitoring: 'Starting', degraded: 'Retrying' }[d.state] ?? words(d.state))
+          : ''
+  if (text || d.quality == null) return { text }
+  // The bands color the score. They never raise an alert.
+  const band = d.quality <= 3 ? 'poor' : d.quality <= 5 ? 'fair' : 'good'
+  return {
+    text: words(band),
+    band,
+    score: Math.round(d.quality),
+    // While Gadget monitors, a result older than two minutes is history.
+    old: (d.age_seconds ?? 0) > 120 && ['monitoring', 'attention'].includes(d.state),
+  }
 }
 
-/** Local time with a day offset for overnight estimates. */
-export function clock(time: number | string | undefined, now?: number) {
-  if (time == null) return '—'
-  // Local midnight boundaries can straddle daylight-saving changes.
-  const date = new Date(time)
-  // Compare calendar dates without timezone offsets.
-  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000
-  // Only finish estimates need a future day.
-  const diff = now == null ? 0 : day(date) - day(new Date(now))
-  return (diff > 0 ? '+' + diff + 'd ' : '') + date.toTimeString().slice(0, 5)
-}
-
-/** Show the two largest units, carrying rounded seconds across minute and day boundaries. */
-export function duration(seconds?: number) {
-  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—'
-  // Preserve short slice estimates without counting down the slicer's prediction.
-  const total = Math.round(seconds),
-    minutes = Math.floor(total / 60),
-    hours = Math.floor(minutes / 60),
-    days = Math.floor(hours / 24)
-  if (days) return days + (days === 1 ? ' day' : ' days') + (hours % 24 ? ' ' + (hours % 24) + ' hr' : '')
-  if (hours) return hours + ' hr' + (minutes % 60 ? ' ' + (minutes % 60) + ' min' : '')
-  if (minutes) return minutes + ' min' + (total % 60 ? ' ' + (total % 60) + ' sec' : '')
-  return total + ' sec'
-}
-
-/** Age belongs with the score. No score implies neither success nor failure. */
-export function gadget(d: Tile['detection']) {
-  if (!d) return '—'
-  if (!d.enabled || d.suspended || d.camera_lost || !d.quality)
-    return d.suspended ? 'Suspended' : d.camera_lost ? 'No camera' : d.state
-  return (
-    d.quality + '/10 · ' + (d.age_seconds != null && d.age_seconds > 120 ? '>2 min' : duration(d.age_seconds))
-  )
-}
-
-/** Shared phase, readings, context and actions for either viewport. */
-export function derivePanel(t: Tile, obs: Observations, now: number) {
+/** Shared state, timing and available actions for every view. */
+export function derivePanel(t: Tile, stale: boolean | undefined, now: number) {
   // Motion and attention are independent.
   const state = phase(t)
   // A failed refresh invalidates actions even if the previous link was up.
-  const unavailable = obs.stale ? 'Stale' : !t.connected ? 'Offline' : ''
+  const unavailable = stale ? 'Stale' : !t.connected ? 'Offline' : ''
   // Combine printer and module evidence before selecting the leading issue.
   const issues = findings(t)
-  if (unavailable)
-    issues.splice(issues.filter((issue) => issue.rank === 0).length, 0, {
-      rank: 1,
-      text:
-        unavailable === 'Offline'
-          ? 'Printer offline. Check the connection.'
-          : 'Updates stopped. Showing the last report.',
-    })
   // Keep firmware state visible under a fault.
   const running = ['Printing', 'Changing filament', 'First layer'].includes(state)
   // In preparation a prior job's progress may still be present.
   const preparing = state === 'Job check' || state === 'Preparing'
   // A completed job can retain its measured progress.
   const ended = ['FINISH', 'FAILED'].includes(t.print_state ?? '')
-  // Select only one feeder.
-  const slot = selected(t)
-  // Distinguish a loaded tray from an empty one.
-  const material = slot?.loaded ? (slot.material ?? 'Loaded') : slot?.loaded === false ? 'Empty' : '—'
-  // When idle no material is being deposited.
-  const color = running && !unavailable ? rgb(slot) : undefined
-  // State lighting is independent of the filament and never implies recovery.
-  const light = unavailable
-    ? 'off'
-    : issues.some((i) => i.rank <= 3)
-      ? 'fault'
-      : running
-        ? 'working'
-        : preparing
-          ? 'heating'
-          : state === 'Paused'
-            ? 'paused'
-            : 'off'
-  // Keep readings deduplicated by measurement name.
-  const readings: Record<string, string> = {}
-  // Measurements stay distinct from their set points.
-  const nozzle = reading(t.nozzle_temp, ' °C', 0)
-  // A missing bed reading is not a cold bed.
-  const bed = reading(t.bed_temp, ' °C', 0)
-  if (state === 'Printing')
-    Object.assign(readings, {
-      Filament: material,
-      Gadget: gadget(t.detection),
-    })
-  else if (state === 'Paused') Object.assign(readings, { Filament: material, Bed: bed })
-  else Object.assign(readings, { Nozzle: nozzle, Bed: bed })
-  // Preserve four positions even on a minimal printer.
-  const fallback: Record<string, string> = {
-    Chamber: reading(t.chamber_temp, ' °C', 0),
-    Power: reading(t.pandapwr?.power_w, ' W', 0),
-    Bed: bed,
-    Nozzle: nozzle,
-    Layer: running ? value(t.layer_num) : '—',
-    Remaining: value(slot?.remain, '%'),
-  }
-  for (const [label, v] of Object.entries(fallback))
-    if (v !== '—' && !(label in readings)) readings[label] = v
-  // Most recent live estimate only.
-  const left = running && !unavailable ? t.remaining_minutes : undefined
+  // Zero minutes in preparation is left over from the previous job.
+  const left =
+    !unavailable && (running || (preparing && t.remaining_minutes)) ? t.remaining_minutes : undefined
   // Never expose commands from stale snapshots.
   const controls = unavailable
     ? []
     : running || preparing || state === 'Paused'
       ? t.controls
       : t.controls.filter((action) => action !== 'stop')
-  // An ordinary pause is reversible; resolving a finding opens details first.
-  const action =
-    issues.some((i) => i.rank <= 3) && !unavailable
-      ? 'How to fix'
-      : state === 'Paused'
-        ? 'Resume'
-        : running
-          ? 'Pause'
-          : 'Details'
-  // Ignore old percentages during preparation or idle.
-  const progress = running || state === 'Paused' || ended ? t.progress : undefined
-  // Missing status does not imply readiness.
-  const status = unavailable || state
-  // Suspended estimates sort after known ones.
-  const eta = left == null ? undefined : now + left * 60000
-  // Sentence case preserves firmware names without shouting.
-  const stage = t.stage ? t.stage[0].toUpperCase() + t.stage.slice(1).replaceAll('_', ' ') : undefined
-  // Full leading context is replaced by a single issue strip when needed.
-  const context =
-    issues[0]?.text ??
-    (state === 'Preparing'
-      ? (stage ?? 'Preparing')
-      : state === 'Job check'
-        ? t.jobpreview?.job_metadata?.plate?.bed_type
-        : state === 'Changing filament'
-          ? (stage ?? 'Changing filament') + ' · ' + (slot?.label ?? '—')
-          : state === 'Paused'
-            ? slot?.loaded
-              ? slot.label + ' loaded'
-              : 'Print paused'
-            : ended
-              ? (obs.falling ? 'Cooling · ' : '') +
-                (t.ended_at
-                  ? 'Ended ' + clock(t.ended_at)
-                  : t.ended_before
-                    ? 'Ended by ' + clock(t.ended_before)
-                    : 'End time unknown')
-              : state === 'Idle'
-                ? 'Loaded filament'
-                : state)
   return {
     t,
     now,
     state,
-    status,
-    context,
-    progress,
+    // Connectivity outranks the last reported state.
+    status: unavailable || state,
+    // Name the current operation while the printer prepares.
+    label: stale
+      ? 'Not updating'
+      : unavailable || (preparing ? (t.stage ? words(t.stage) : 'Preparing') : state),
+    // State colors are independent of the filament and never imply recovery.
+    tone: unavailable
+      ? 'offline'
+      : running
+        ? 'printing'
+        : preparing
+          ? 'preparing'
+          : state === 'Paused'
+            ? 'paused'
+            : ended
+              ? 'ended'
+              : 'idle',
+    // Ignore old percentages during preparation or idle.
+    progress: running || state === 'Paused' || ended ? t.progress : undefined,
     issues,
-    color,
-    light,
-    slot,
+    slot: selected(t),
     controls,
-    action,
-    eta,
     left,
+    // Paused prints keep their estimate without a finish time.
+    remaining:
+      t.remaining_minutes == null
+        ? undefined
+        : t.remaining_minutes < 1
+          ? '<1m'
+          : duration(t.remaining_minutes * 60),
+    // Suspended estimates sort after known ones.
+    eta: left == null ? undefined : now + left * 60000,
     running,
     preparing,
     ended,
-    readings: Object.entries(readings).slice(0, 4),
-    colors: obs.colors,
   }
 }
 
 /** The UI consumes only this selector result and local interaction state. */
 export type Panel = ReturnType<typeof derivePanel>
+
+/** Build a time label such as "Done tomorrow at", so the time itself stays short. */
+function timeLabel(event: string, time: number | string, now: number) {
+  return [event, day(time, now), 'at'].filter(Boolean).join(' ')
+}
+
+/** Say what matters now, then the detail that qualifies it. */
+export function headline(p: Panel): [string, string] {
+  // Prefer the reported end over the latest possible end.
+  const { t, now, eta } = p
+  if (p.status === 'Stale') return ['Not updating', 'Showing the last report']
+  if (p.status === 'Offline') return ['No connection', 'Check power and Wi-Fi']
+  if (eta != null) return [p.remaining + ' left', timeLabel('Done', eta, now) + ' ' + clock(eta)]
+  if (p.state === 'Paused')
+    return t.remaining_minutes
+      ? [p.remaining + ' left', 'After you resume']
+      : ['Paused', 'No time estimate']
+  if (p.ended)
+    return t.ended_at
+      ? [p.state + ' ' + when(t.ended_at, now), t.started_at ? 'Took ' + elapsed(p) : '']
+      : [p.state, t.ended_before ? 'Before ' + when(t.ended_before, now) : 'End time unknown']
+  if (p.running) return ['Printing', 'No time estimate']
+  if (p.preparing) {
+    // The sliced surface is a requirement, not a sensor reading.
+    const plate = t.jobpreview?.job_preview.current && t.jobpreview.job_metadata?.plate?.bed_type
+    return ['Preparing', plate ? 'Requires ' + words(plate) : 'No time estimate']
+  }
+  return p.state === 'Idle'
+    ? ['No print', reading(t.nozzle_diameter, ' mm', 2) + ' nozzle']
+    : ['Waiting for status', 'No print state reported']
+}
+
+/** Time from the known start to the known end, or to now. */
+export function elapsed(p: Panel) {
+  // An unknown end does not justify an advancing timer.
+  const end = p.t.ended_at ? Date.parse(p.t.ended_at) : p.ended ? undefined : p.now
+  return p.t.started_at && end != null ? duration((end - Date.parse(p.t.started_at)) / 1000) : '—'
+}
+
+/** Labeled times that stay readable across a room. */
+export function times(p: Panel): [string, string][] {
+  // The label carries a day other than today so the time stays large.
+  const { t, now, eta } = p
+  if (eta != null)
+    return [
+      [timeLabel('Done', eta, now), clock(eta)],
+      ['Time left', p.remaining!],
+    ]
+  if (p.tone === 'offline' && t.freshness)
+    return [['Last report', duration(t.freshness.last_report_age_seconds) + ' ago']]
+  if (p.state === 'Paused' && t.remaining_minutes) return [['Time left', p.remaining!]]
+  if (p.ended && t.ended_at)
+    return [
+      [timeLabel(p.state, t.ended_at, now), clock(t.ended_at)],
+      ...(t.started_at ? ([['Took', elapsed(p)]] as [string, string][]) : []),
+    ]
+  return [['Status', headline(p)[0]]]
+}
+
+/** A finding that needs the operator, not routine information. */
+export function attention(p: Panel) {
+  return p.issues.some((i) => i.rank < 6)
+}
+
+/** Replace a row of counters with the next thing the operator must know. */
+export function summary(panels: Panel[]) {
+  // Offline printers have their own state and filter.
+  const waiting = panels.filter(attention).map((p) => p.t.name)
+  // The earliest finish answers when to come back.
+  const next = panels
+    .filter((p) => p.eta != null)
+    .sort((a, b) => a.eta! - b.eta!)
+    .at(0)
+  return (
+    (waiting.length
+      ? new Intl.ListFormat('en').format(waiting) + (waiting.length > 1 ? ' need' : ' needs') + ' attention. '
+      : '') +
+    (next
+      ? timeLabel(next.t.name + ' finishes' + (panels.length > 1 ? ' next,' : ''), next.eta!, next.now) +
+        ' ' +
+        clock(next.eta) +
+        '.'
+      : panels.some((p) => p.running || p.preparing)
+        ? 'No finish estimate yet.'
+        : 'Nothing printing.')
+  )
+}

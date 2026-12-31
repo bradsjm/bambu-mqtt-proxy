@@ -1,9 +1,35 @@
-import { useId, useState } from 'preact/hooks'
-import { profiles, type Device, type Command } from './panel'
-import { rgb } from './modules'
-import { Rack } from './Rack'
-import { Measurement, Trace } from './Traces'
-import { clock, duration, value, type Panel } from './panel'
+import type { ComponentChildren } from 'preact'
+import { useId, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { Detail } from './Detail'
+import { duration, reading, split, words } from './format'
+import { gadget, headline, profiles, times, type Command, type Device, type Panel } from './panel'
+import { Heat, Score, Trace } from './Scales'
+import { Strip } from './Spools'
+
+/** The three presentations of one mounted printer. */
+export type Mode = 'wall' | 'full' | 'detail'
+
+/** Data and actions for one serial, shared by every presentation. */
+export type PanelProps = {
+  /** View model for one serial. */
+  p: Panel
+  /** Transient request state and measurements. */
+  record: Device
+  /** Current presentation. */
+  mode: Mode
+  /** Live activity endpoint, absent in the offline entry. */
+  history?: typeof import('./live').history
+  /** Avoid drawing trends for hidden printers. */
+  visible: boolean
+  /** Open or close this printer, or explain its problems. */
+  open: (kind: 'camera' | 'issue' | 'stop') => void
+  /** Present while this printer waits for the Stop answer. */
+  confirm?: { stop: () => void; close: () => void }
+  /** Send one action for this serial. */
+  send: (c: Command) => void
+  /** The drag handle sits beside the camera button, not inside it. */
+  children?: ComponentChildren
+}
 
 /** A shared Phosphor symbol; interactive parents own accessible names. */
 export function Icon({ name }: { name: string }) {
@@ -15,265 +41,236 @@ export function Icon({ name }: { name: string }) {
 }
 
 /** Ignore errors belonging to a retired preview URL. */
-export function Preview({ src, compact }: { src: string; compact?: boolean }) {
+export function Preview({ p, detail }: { p: Panel; detail?: boolean }) {
   // A versioned source changes when the archive changes.
   const [failed, fail] = useState('')
-  return failed === src ? (
-    <span>Preview unavailable</span>
-  ) : (
-    <img
-      key={src}
-      class={compact ? 'preview' : undefined}
-      alt={compact ? '' : 'Sliced model'}
-      src={src}
-      onError={() => fail(src)}
-    />
-  )
+  const preview = p.t.jobpreview?.job_preview
+  // The wall must not show the previous job's model as the current one.
+  const src = preview?.status === 'ready' && (detail || preview.current) ? preview.image_url : undefined
+  if (!src || failed === src) return null
+  return <img key={src} class="preview" alt="Sliced model" src={src} onError={() => fail(src)} />
 }
 
-/** A single full-size hit target keeps the camera node stable in Focus. */
-function Camera({ p, image, open, focus }: { p: Panel; image?: string; open: () => void; focus: boolean }) {
-  // The reported identity and job never come from the camera fixture.
-  const { t, status, progress } = p
+/** A single full-size hit target keeps the camera node stable in every presentation. */
+function Camera({ p, record, mode, open }: PanelProps) {
+  // The reported identity and job never come from the camera frame.
+  const { t, progress } = p
   // Describe the frame with its visible evidence, independently of the action name.
   const id = useId()
   // Live streams and stills share the same image element.
-  const live = image === undefined
+  const live = record.image === undefined
   // Last-frame age is meaningful only for a retained frame.
-  const retained = (status === 'Offline' || status === 'Stale') && image
+  const retained = p.tone === 'offline' && record.image
+  // Idle printers can still report the previous job.
+  const job = p.state === 'Idle' ? undefined : t.job_name
   return (
     <button
+      type="button"
       class="camera"
-      onClick={open}
-      aria-label={(focus ? 'Show printer details for ' : 'Focus on ') + t.name}
-      aria-describedby={id + '-caps ' + id + '-foot' + (!image || retained ? ' ' + id + '-frame' : '')}
+      onClick={() => open('camera')}
+      aria-label={mode === 'detail' ? 'Close ' + t.name : 'Open ' + t.name}
+      aria-describedby={`${id}-caps ${id}-foot ${id}-frame`}
     >
       {live ? (
         <>
           <img alt="" data-feed="" hidden decoding="async" />
-          <span id={id + '-frame'} class="age feedNote" />
+          <span id={id + '-frame'} class="cap feedNote" />
         </>
-      ) : image ? (
-        <img alt="" src={image} decoding="sync" />
+      ) : record.image ? (
+        <>
+          <img alt="" src={record.image} decoding="sync" />
+          <span id={id + '-frame'} class="cap feedNote">
+            {retained && 'Last frame ' + duration(t.frame_age_seconds) + ' ago'}
+          </span>
+        </>
       ) : (
-        <span id={id + '-frame'}>{t.camera_reason ?? 'No frame available'}</span>
-      )}
-      <span id={id + '-caps'} class="caps flex justify-between gap-2">
-        <span class="identity" title={t.name}>
-          <strong class="truncate">{t.name}</strong> {t.model}
+        <span id={id + '-frame'} class="cap feedNote">
+          {t.camera_reason ?? 'No camera image'}
         </span>
-        <span class="state">
-          <i class={p.light} />
-          {status}
+      )}
+      <span id={id + '-caps'} class="caps">
+        <span class="cap identity" title={t.name}>
+          <strong>{t.name}</strong> <small>{t.model}</small>
+        </span>
+        <span class="cap state" title={p.label}>
+          <i class="dot" />
+          <span>{p.label}</span>
         </span>
       </span>
-      {retained && (
-        <span id={id + '-frame'} class="age">
-          Last frame · {duration(t.frame_age_seconds)}
+      <span id={id + '-foot'} class={job ? 'foot' : undefined}>
+        {job && (
+          <>
+            <span>
+              <strong title={job}>{job}</strong>
+              {t.total_layers != null && (
+                <small>
+                  {progress != null && t.layer_num
+                    ? `Layer ${t.layer_num} of ${t.total_layers}`
+                    : t.total_layers + ' layers'}
+                </small>
+              )}
+            </span>
+            {progress != null && (
+              <b>
+                {reading(progress, '')}
+                <small>%</small>
+              </b>
+            )}
+          </>
+        )}
+      </span>
+      {(p.running || p.preparing || p.state === 'Paused') && (
+        <span class="progress">
+          <i style={{ width: (progress ?? 0) + '%' }} />
         </span>
       )}
-      <span id={id + '-foot'} class="foot flex items-end justify-between gap-2">
-        <span class="min-w-0 text-left">
-          <strong title={t.job_name} class="block truncate">
-            {p.state === 'Idle' ? '' : t.job_name}
-          </strong>
-          {progress != null && t.layer_num != null && t.layer_num > 0 && (
-            <small>
-              Layer {t.layer_num} / {t.total_layers ?? '—'}
-            </small>
-          )}
-        </span>
-        {progress != null && (
-          <b>
-            {progress}
-            <small>%</small>
-          </b>
-        )}
+    </button>
+  )
+}
+
+/** One label, value and scale. */
+export function Cell({
+  name,
+  children,
+  scale,
+  title,
+}: {
+  name: string
+  children: ComponentChildren
+  scale: ComponentChildren
+  title?: string
+}) {
+  return (
+    <div title={title} data-reading={name}>
+      <dt>{name}</dt>
+      <dd>{children}</dd>
+      <dd class="scale">{scale}</dd>
+    </div>
+  )
+}
+
+/** Measurements with a scale. A module that is not installed has no cell. */
+export function Readings({ p, record, visible, children }: PanelProps) {
+  // Nozzle and bed are present on every printer.
+  const { t } = p
+  // Gadget always supplies words, and a score when it has one.
+  const result = t.detection && gadget(t.detection)
+  return (
+    <dl class="readings">
+      {(['Nozzle', 'Bed'] as const).map((name) => {
+        // Zero means that the heater is off, not a target.
+        const actual = name === 'Nozzle' ? t.nozzle_temp : t.bed_temp,
+          target = name === 'Nozzle' ? t.nozzle_target : t.bed_target
+        // At the target, the mark on the bar is enough.
+        const heating = actual != null && !!target && target - actual > 3
+        return (
+          <Cell
+            key={name}
+            name={name}
+            title={reading(actual, ' °C') + (target ? ', target ' + reading(target, ' °C') : '')}
+            scale={<Heat meter={name} actual={actual} target={target} />}
+          >
+            {reading(actual, heating ? '' : '°')}
+            {heating && <small>/{reading(target)}</small>}
+          </Cell>
+        )
+      })}
+      {t.chamber_temp != null && (
+        <Cell name="Chamber" scale={<Heat meter="Chamber" actual={t.chamber_temp} />}>
+          {reading(t.chamber_temp)}
+        </Cell>
+      )}
+      {t.pandapwr && (
+        <Cell name="Power" scale={visible && <Trace meter="Power" samples={record.samples} />}>
+          {reading(t.pandapwr.power_w, ' W')}
+        </Cell>
+      )}
+      {result && (
+        <Cell
+          name="Gadget"
+          title={result.score ? `${result.text}, ${result.score} of 10` : result.text}
+          scale={<Score result={result} />}
+        >
+          <span class={result.band ? undefined : 'word'}>{result.text}</span>
+        </Cell>
+      )}
+      {children}
+    </dl>
+  )
+}
+
+/** Keep the leading problem visible and open the complete report. */
+export function Issue({ p, open }: Pick<PanelProps, 'p' | 'open'>) {
+  // Informational findings must not look like a fault.
+  const issue = p.issues[0]
+  if (!issue) return null
+  // The first sentence states the problem and the rest is guidance.
+  const [problem, guidance] = split(issue.text)
+  return (
+    <button
+      type="button"
+      class="issue"
+      data-level={issue.rank === 0 ? 'urgent' : issue.rank < 6 ? 'warning' : 'info'}
+      onClick={() => open('issue')}
+    >
+      <Icon name={issue.rank < 6 ? 'warning' : 'info'} />
+      <span>
+        <strong>{problem}</strong>
+        {guidance && <span>{guidance}</span>}
+        {p.issues.length > 1 && <span>{p.issues.length - 1} more</span>}
       </span>
     </button>
   )
 }
 
-/** Keep segment boundaries at the observed percentages even after reload. */
-function Edge({ p }: { p: Panel }) {
-  // The unobserved prefix is always neutral.
-  const changes = Object.entries(p.colors)
-  return (
-    <div class="edge" aria-hidden="true">
-      <div class="printed" style={{ transform: 'scaleX(' + (p.progress ?? 0) / 100 + ')' }}>
-        {changes.map(([start, color]) => (
-          <i
-            key={start}
-            style={{ left: (100 * Number(start)) / Math.max(p.progress ?? 0, 1) + '%', background: color }}
-          />
-        ))}
-      </div>
-    </div>
-  )
-}
-
-/** Swap context without moving telemetry or actions. */
-function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => void; feedback?: string }) {
-  // Require current archive evidence before showing a planned surface.
-  const { t, state, context, issues } = p
-  if (issues.length)
+/** Keep pause, lamp, speed and stop at fixed positions. */
+export function Actions({ p, record, confirm, open, send }: PanelProps) {
+  // The lamp shows its reported state, not the last click.
+  const { t, controls } = p,
+    on = t.chamber_light === 'on'
+  // An acknowledgement does not unlock the same action until a report or its deadline.
+  const busy = (name: string) => !!record.pending || !!record.waiting?.includes(name)
+  // Resume replaces Pause only when the printer offers it.
+  const motion = controls.includes('resume') || p.state === 'Paused' ? 'resume' : 'pause'
+  // The question replaces the buttons, so return the focus that it took.
+  const stop = useRef<HTMLButtonElement>(null),
+    keep = useRef<HTMLButtonElement>(null),
+    asked = useRef(false)
+  useLayoutEffect(() => {
+    if (confirm && !asked.current) keep.current?.focus({ preventScroll: true })
+    // Do not take the focus from a control that the user has since chosen.
+    if (!confirm && asked.current && document.activeElement === document.body)
+      stop.current?.focus({ preventScroll: true })
+    asked.current = !!confirm
+  }, [!!confirm])
+  if (confirm)
     return (
-      <div class="band">
-        <button class={'issue ' + (issues[0].rank <= 3 ? 'urgent' : '')} onClick={openIssue}>
-          <Icon name="warning-octagon" />
-          <span>
-            {context}
-            {issues.length > 1 ? ' +' + (issues.length - 1) : ''}
-            {feedback && <span class="block">{feedback}</span>}
-          </span>
+      <div key="confirm" class="confirm" role="group" aria-label={'Stop print on ' + t.name}>
+        <span>
+          <strong>Stop this print?</strong> You can’t resume it.
+        </span>
+        <button type="button" class="act danger" onClick={confirm.stop}>
+          Stop print
+        </button>
+        {/* Keep printing sits where Stop was, so a double tap cannot stop the print. */}
+        <button type="button" class="act" ref={keep} onClick={confirm.close}>
+          Keep printing
         </button>
       </div>
     )
-  if (feedback) return <div class="band">{feedback}</div>
-  if (state === 'Preparing')
-    return (
-      <div class="band flex-col">
-        {context}
-        {t.platecheck?.state && <small>Plate check · {t.platecheck.state}</small>}
-      </div>
-    )
-  if (state === 'Idle')
-    return (
-      <div class="band">
-        Nozzle · {value(t.nozzle_diameter, ' mm')} · {t.nozzle_type ?? '—'}
-      </div>
-    )
-  if (state === 'Job check')
-    return (
-      <div class="band gap-2">
-        {t.jobpreview?.job_preview.status === 'ready' && t.jobpreview.job_preview.image_url && (
-          <Preview compact src={t.jobpreview.job_preview.image_url} />
-        )}
-        Required surface · {context ?? '—'}
-      </div>
-    )
-  if (state === 'First layer')
-    return (
-      <div class="band adhesion">
-        <Icon name="eye" />
-        Check adhesion
-      </div>
-    )
-  if (state === 'Printing')
-    return (
-      <div class="band timing">
-        <span>
-          Started<b>{clock(t.started_at)}</b>
-        </span>
-        <strong>{p.left == null ? '—' : duration(p.left * 60) + ' left'}</strong>
-        <span>
-          Finish<b>{clock(p.eta, p.now)}</b>
-        </span>
-      </div>
-    )
-  return <div class="band">{context}</div>
-}
-
-/** Four reserved positions allow missing accessories without layout changes. */
-function Readings({ p, record, visible }: PanelProps) {
   return (
-    <dl class="readings">
-      {[0, 1, 2, 3].map((i) => {
-        // Separate the assessment from the time since inspection.
-        const [name, formatted] = p.readings[i] ?? ['—', '—']
-        // Keep the two chart positions stable as the window fills.
-        const [main, age] = name === 'Gadget' ? formatted.split(' · ') : [formatted]
-        // The active feeder address includes the unit for multi-AMS printers.
-        const slot = name === 'Filament' ? p.slot : undefined
-        return (
-          <div key={i} data-meter={name}>
-            <dt>{name}</dt>
-            <dd title={formatted}>
-              {slot && rgb(slot) && <i class="swatch" style={{ background: rgb(slot) }} />}
-              {name === 'Nozzle' || name === 'Bed' || name === 'Power' || name === 'Chamber' ? (
-                <Measurement tile={p.t} meter={name} />
-              ) : (
-                main
-              )}
-              {visible && (name === 'Chamber' || name === 'Power') ? (
-                <Trace samples={record.samples} meter={name} />
-              ) : (
-                (slot || age) && (
-                  <small>
-                    {slot?.unit
-                      ? 'AMS ' + (slot.unit.id + 1) + ' · ' + (slot.id + 1)
-                      : slot
-                        ? 'External spool'
-                        : age}
-                  </small>
-                )
-              )}
-            </dd>
-          </div>
-        )
-      })}
-    </dl>
-  )
-}
-
-/** Actions share the same command adapter in either view. */
-export type PanelProps = {
-  /** View model for one serial. */
-  p: Panel
-  /** Transient request state and image. */
-  record: Device
-  /** Live activity endpoint, absent in the offline entry. */
-  history?: typeof import('./live').history
-  /** Whether the panel is expanded. */
-  focus: boolean
-  /** Open the selected job or current issue. */
-  open: (kind: 'camera' | 'job' | 'issue' | 'stop' | 'filament') => void
-  /** Avoid populating charts for filtered or hidden panels. */
-  visible: boolean
-  /** The drag handle lives beside the camera, not over a feeder. */
-  children?: import('preact').ComponentChildren
-  /** A physical address, not an index into the current list. */
-  chosen?: string
-  /** Open a read-only inspection of this position. */
-  inspect: (slot: string, button?: HTMLButtonElement) => void
-  /** Send one action for this serial. */
-  send: (c: Command) => void
-}
-
-/** Keep lamp and speed at fixed positions. */
-function Actions({ p, record, open, send }: PanelProps) {
-  // Inverse commands never run while a response is pending.
-  const { t, action, controls } = p
-  // The lamp indicates reported state, not the last click.
-  const on = t.chamber_light === 'on'
-  // An acknowledgement does not unlock the same action until a report or its deadline.
-  const busy = (name: string) => !!record.pending || record.waiting?.includes(name)
-  // A pending command cannot block access to inspection.
-  const detail = action === 'Details' || action === 'How to fix'
-  return (
-    <div class="actions">
+    <div key="actions" class="actions">
       <button
-        class={'btn primary ' + (action === 'How to fix' ? 'btn-danger' : 'btn-primary')}
-        disabled={!detail && (busy(action.toLowerCase()) || !controls.includes(action.toLowerCase()))}
-        onClick={() =>
-          detail ? open(action === 'Details' ? 'job' : 'issue') : send({ action: action.toLowerCase() })
-        }
+        type="button"
+        class={'act motion' + (motion === 'resume' ? ' primary' : '')}
+        disabled={busy(motion) || !controls.includes(motion)}
+        onClick={() => send({ action: motion })}
       >
-        <Icon
-          name={
-            action === 'Pause'
-              ? 'pause'
-              : action === 'Resume'
-                ? 'play'
-                : action === 'Details'
-                  ? 'info'
-                  : 'wrench'
-          }
-        />
-        {action}
+        <Icon name={motion === 'resume' ? 'play' : 'pause'} />
+        {motion === 'resume' ? 'Resume' : 'Pause'}
       </button>
       {!on && t.chamber_light !== 'off' ? (
-        <label class="speed">
+        <label class="act light">
           <Icon name="lightbulb" />
           <span>{t.chamber_light === 'flashing' ? 'Flashing' : 'Light'}</span>
           <select
@@ -286,7 +283,7 @@ function Actions({ p, record, open, send }: PanelProps) {
             }}
           >
             <option value="" disabled>
-              {t.chamber_light === 'flashing' ? 'Flashing' : 'Light'}
+              Light
             </option>
             <option value="on">On</option>
             <option value="off">Off</option>
@@ -294,19 +291,20 @@ function Actions({ p, record, open, send }: PanelProps) {
         </label>
       ) : (
         <button
-          class="btn"
+          type="button"
+          class="act light"
           aria-label={t.name + ' light'}
           aria-pressed={on}
           disabled={busy('light') || !controls.includes('light')}
           onClick={() => send({ action: 'light', on: !on })}
         >
           <Icon name="lightbulb" />
-          <span>Light</span>
+          Light
         </button>
       )}
-      <label class="speed">
+      <label class="act speed">
         <Icon name="gauge" />
-        <span class="capitalize">{t.speed_profile ?? 'Speed'}</span>
+        <span>{t.speed_profile ? words(t.speed_profile) : 'Speed'}</span>
         <select
           aria-label={t.name + ' speed'}
           value={t.speed_profile ?? ''}
@@ -320,62 +318,154 @@ function Actions({ p, record, open, send }: PanelProps) {
           )}
           {profiles.map((profile) => (
             <option key={profile} value={profile}>
-              {profile[0].toUpperCase() + profile.slice(1)}
+              {words(profile)}
             </option>
           ))}
         </select>
       </label>
+      <button
+        type="button"
+        class="act stop"
+        ref={stop}
+        disabled={
+          !controls.includes('stop') || record.pending?.action === 'stop' || record.waiting?.includes('stop')
+        }
+        onClick={() => open('stop')}
+      >
+        <Icon name="stop" />
+        Stop
+      </button>
     </div>
   )
 }
 
-/** Shared keyed panel. The hardware line sits below it, never inside the slots. */
-export function PrinterPanel(props: PanelProps) {
-  // Use names only for presentation, not as component keys.
-  const { p, record, focus, open } = props
-  // Keep the current physical state visible even with pending commands.
-  const { t } = p
+/** Time first, with a command outcome in place of the finish time. */
+export function Headline({ p, record }: Pick<PanelProps, 'p' | 'record'>) {
+  // The status region announces the outcome, so this copy is only visual.
+  const [now, detail] = headline(p)
   return (
-    <div class="panelColumn">
-      <section class="panel card" data-state={p.status} style={{ '--filament': p.color }} aria-label={t.name}>
-        <Rack {...props} />
-        <div class="viewport">
-          <Camera p={p} image={record.image} open={() => open('camera')} focus={focus} />
-          {props.children}
-        </div>
-        <div class="telemetry">
-          <div class="context">
-            <Edge p={p} />
-            <ContextBand p={p} openIssue={() => open('issue')} feedback={record.feedback} />
-          </div>
-          <Readings {...props} />
-        </div>
-        <Actions {...props} />
-        <span class="sr-only" role="status">
-          {p.status} {p.issues[0]?.text} {record.feedback}
-        </span>
-      </section>
-      {focus && (
-        <div class="hardware flex items-center justify-between gap-2">
-          <span>
-            {value(t.nozzle_diameter, ' mm')} · {t.nozzle_type ?? '—'}
-            <br />
-            Wi-Fi {value(t.wifi_signal_dbm, ' dBm')}
-          </span>
-          <button
-            class="danger btn btn-outline-danger"
-            disabled={
-              !p.controls.includes('stop') ||
-              record.pending?.action === 'stop' ||
-              record.waiting?.includes('stop')
-            }
-            onClick={() => open('stop')}
-          >
-            <Icon name="stop" />
-            Stop print
-          </button>
+    <div class="headline">
+      <strong>{now}</strong>
+      <span class={record.feedback ? 'feedback' : 'muted'}>{record.feedback || detail}</span>
+    </div>
+  )
+}
+
+/** Everything needed to run a printer without opening it. */
+function WallBody(props: PanelProps) {
+  // Old measurements must not look current.
+  const { p } = props
+  return (
+    <div class="body">
+      <Issue {...props} />
+      <div class="now">
+        <Headline {...props} />
+        <Preview p={p} />
+      </div>
+      {p.status !== 'Offline' && (
+        <div class="measures">
+          <Readings {...props} children={undefined} />
+          <Strip p={p} />
         </div>
       )}
+      <Actions {...props} />
     </div>
+  )
+}
+
+/** Large times for a shared display, with the controls one step away. */
+function FullBody(props: PanelProps) {
+  const { p, record, confirm, open, send } = props,
+    { t } = p
+  // Keep the display readable until someone asks for the controls.
+  const [controls, show] = useState(false)
+  // Only a stopped print or a serious fault replaces the finish time.
+  const loud = p.issues.length > 0 && (p.issues[0].rank <= 3 || p.state === 'Paused')
+  // The question must stay reachable after a poll changes the state.
+  const expanded = controls || !!confirm
+  const toggle = p.tone !== 'offline' && (
+    <button
+      type="button"
+      class="toggle"
+      aria-label={t.name + ' controls'}
+      aria-expanded={expanded}
+      onClick={() => {
+        confirm?.close()
+        show(!expanded)
+      }}
+    >
+      <Icon name={expanded ? 'x' : 'sliders-horizontal'} />
+    </button>
+  )
+  return (
+    <div
+      class="body"
+      data-loud={loud ? (p.issues[0].rank === 0 ? 'urgent' : 'warning') : undefined}
+    >
+      {expanded ? (
+        <div class="withToggle">
+          <Actions {...props} />
+          {toggle}
+        </div>
+      ) : loud ? (
+        <>
+          <Issue p={p} open={open} />
+          <div class="withToggle">
+            {p.controls.includes('resume') ? (
+              <button
+                type="button"
+                class="act primary"
+                disabled={!!record.pending || record.waiting?.includes('resume')}
+                onClick={() => send({ action: 'resume' })}
+              >
+                <Icon name="play" />
+                Resume
+              </button>
+            ) : (
+              <strong>{headline(p)[0]}</strong>
+            )}
+            {toggle}
+          </div>
+        </>
+      ) : (
+        <>
+          <Issue p={p} open={open} />
+          <div class="times">
+            {times(p).map(([label, value]) => (
+              <div key={label}>
+                <span>{label}</span>
+                <strong>{value}</strong>
+              </div>
+            ))}
+            {toggle}
+          </div>
+        </>
+      )}
+      {record.feedback && <div class="feedback">{record.feedback}</div>}
+      {!loud && p.tone !== 'offline' && <Readings {...props} children={undefined} />}
+    </div>
+  )
+}
+
+/** One keyed printer. The camera stays first so its connection survives every change. */
+export function PrinterPanel(props: PanelProps) {
+  const { p, record, mode } = props
+  return (
+    <>
+      <div class="viewport">
+        <Camera {...props} />
+        {props.children}
+      </div>
+      {mode === 'detail' ? (
+        <Detail {...props} />
+      ) : mode === 'full' ? (
+        <FullBody {...props} />
+      ) : (
+        <WallBody {...props} />
+      )}
+      <span class="sr-only" role="status">
+        {p.label} {p.issues[0]?.text} {record.feedback}
+      </span>
+    </>
   )
 }

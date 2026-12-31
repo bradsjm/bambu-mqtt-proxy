@@ -4,7 +4,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
-const html = readFileSync('../../internal/camera/wall-next.html')
+const html = readFileSync('../../internal/camera/camwall.html')
 const frame = readFileSync('frames/base.webp')
 const origin = 'http://wall.test'
 const first = 'article[data-serial="01P01"]'
@@ -63,7 +63,7 @@ async function setup(page: Page, count = 1, query = '') {
       state.errors.push(req.url())
       return route.abort()
     }
-    if (path === '/wall-next') return route.fulfill({ body: html, contentType: 'text/html' })
+    if (path === '/camwall') return route.fulfill({ body: html, contentType: 'text/html' })
     if (path === '/camera/status') {
       state.reads++
       return route.fulfill({
@@ -96,117 +96,109 @@ async function setup(page: Page, count = 1, query = '') {
     }
     return route.fulfill({ status: 404 })
   })
-  await page.goto(origin + '/wall-next' + query)
-  await expect(page.locator(first + ' .panel')).toHaveAttribute('data-state', 'Printing')
+  await page.goto(origin + '/camwall' + query)
+  await expect(page.locator(first)).toHaveAttribute('data-state', 'Printing')
   return state
 }
 
-// Check the built layout with real-world label lengths, missing quantities and a fractional slice estimate.
-test('external spool occupies one position and first-layer measurements stay visible', async ({ page }) => {
+// Raw firmware values, long labels and missing quantities reach the page only through the formatters.
+test('live values are rounded, and the external spool lines up with the AMS slots', async ({ page }) => {
   const s = await setup(page)
   const card = page.locator(first)
-  const rack = card.locator('.rack')
   Object.assign(s.printers[0], {
-    layer_num: 1,
-    nozzle_temp: 219.8,
+    nozzle_temp: 219.84375,
     nozzle_target: 220,
-    bed_temp: 40,
-    bed_target: 40,
+    bed_temp: 58.9375,
+    bed_target: 75,
+    chamber_temp: 30.0625,
+    remaining_minutes: 176,
+    nozzle_diameter: 0.4000000059,
+    nozzle_type: 'hardened_steel',
+    pandapwr: { link: 'connected', power_w: 54.31234 },
+    freshness: { last_report_age_seconds: 1.8828317 },
     ams: [
       {
         id: 0,
+        humidity: 31.4159,
         slots: ['PLA High Speed', 'PLA', 'PLA Basic', 'PLA Matte'].map((material, id) => ({
           id,
           material,
           active: id === 0,
           loaded: true,
+          remain: id ? undefined : 41.6667,
         })),
       },
     ],
     ext_spool: { id: 254, material: 'PLA High Speed', loaded: true },
+    detection: { ...s.printers[0].detection, age_seconds: 0.399948964, next_check_seconds: 19.600050952 },
     jobpreview: {
-      job_preview: { current: true, status: 'ready' },
-      job_metadata: { plate: { first_layer_seconds: 701.01 } },
+      job_preview: { current: true, status: 'missing', job_name: 'Bowl' },
+      job_metadata: {
+        source: 'printer_3mf',
+        plate: { index: 1, bed_type: 'supertack_plate', first_layer_seconds: 701.010803, weight_g: 81.0123 },
+        materials: [{ id: '1', type: 'PLA', color: '#F98C36', used_g: 10.4123, used_m: 3.4412 }],
+      },
     },
   })
-  await expect(rack.locator('.bay')).toHaveCount(5)
-  await expect(rack).not.toContainText('—')
-  await expect(card.locator('.context .adhesion')).toBeVisible()
-  await expect(card.locator('.readings .heatTrack i')).toHaveCount(2)
-  for (const width of [320, 1366]) {
-    await page.setViewportSize({ width, height: 900 })
-    if (width === 1366) await card.locator('.camera').click()
-    await expect(rack).toHaveClass(width === 320 ? /mini/ : /expanded/)
-    const height = await rack.evaluate((el) => el.getBoundingClientRect().height)
-    expect(Math.abs(height - (width === 320 ? 105 : 140))).toBeLessThanOrEqual(1)
-    const bounds = await rack.locator('.bay').evaluateAll((bays) =>
-      bays.map((el) => {
-        const label = el.querySelector('.slotInfo')!
-        return [
-          el.clientWidth,
-          el.querySelector('.feeder')!.getBoundingClientRect().top,
-          label.scrollWidth - label.clientWidth,
-        ]
-      }),
-    )
-    for (const [w, y, overflow] of bounds) {
-      expect(Math.abs(w - bounds[0][0])).toBeLessThanOrEqual(2)
-      expect(Math.abs(y - bounds[0][1])).toBeLessThanOrEqual(1)
-      expect(overflow).toBeLessThanOrEqual(1)
-    }
+  await expect(card.locator('.strip li')).toHaveCount(5)
+  await expect(card.locator('[data-reading=Nozzle] .heat b')).toHaveCount(1)
+  // A target appears as text only while the heater is still below it.
+  await expect(card.locator('[data-reading=Bed] small')).toHaveCount(1)
+  await expect(card.locator('[data-reading=Nozzle] small')).toHaveCount(0)
+  const tops = await card
+    .locator('.strip li span')
+    .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)))
+  expect(new Set(tops).size).toBe(1)
+  // Weights below 10 g, filament lengths and nozzle sizes may keep one decimal.
+  const raw = () =>
+    page.locator('article').evaluate((el) => {
+      const labels = [...el.querySelectorAll('[title], [aria-label]')].map(
+        (n) => n.getAttribute('title') + ' ' + n.getAttribute('aria-label'),
+      )
+      return ((el as HTMLElement).innerText + ' ' + labels.join(' ')).match(
+        /\d+\.\d{2,}|\w+_\w+|NaN|undefined/g,
+      )
+    })
+  expect(await raw()).toBeNull()
+  await card.locator('.camera').click()
+  await expect(card.locator('.ring')).toHaveCount(5)
+  for (const tab of await page.getByRole('tab').all()) {
+    await tab.click()
+    for (const summary of await page.locator('[role=tabpanel] summary').all()) await summary.click()
+    expect(await raw()).toBeNull()
   }
-  await expect(page.locator('.curve .heatTrack')).toHaveCount(2)
-  await page.getByRole('tab', { name: 'Job', exact: true }).click()
-  await expect(page.locator('aside')).toContainText('11 min 41 sec')
-  await rack.locator('.external .bay').click()
-  await expect(page.locator('[role=tabpanel] h2').first()).toContainText('External spool')
-  await expect(rack.locator('.bay').first()).toHaveClass(/feeding/)
-  await page.locator('.back').click()
-  await page.setViewportSize({ width: 320, height: 900 })
-  Object.assign(s.printers[0], {
-    ams: [
-      { id: 0, slots: [{ id: 0, loaded: true, material: 'PLA', remain: 0 }] },
-      { id: 1, temp: 24, humidity: 32, slots: [{ id: 0, loaded: true, material: 'PETG', remain: 90 }] },
-    ],
-  })
-  await expect(rack.locator('.bank')).toHaveCount(2)
-  await expect(rack.locator('.external')).toHaveCount(1)
-  await expect(rack.locator('.leftpct')).toHaveText(['0%', '90%'])
-  await expect(rack.locator('.unitname').last()).toContainText('32%')
-  await expect(rack.locator('.unitname').last()).toContainText('24 °C')
-  const positions = await rack
-    .locator('.feeder')
-    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top))
-  expect(Math.abs(positions[0] - positions[8])).toBeLessThanOrEqual(1)
+  await page.getByRole('tab').nth(1).click()
+  await expect(card.locator('.legend i')).toHaveCSS('background-color', 'rgb(249, 140, 54)')
   expect(s.writes).toEqual([])
+  expect(s.errors).toEqual([])
 })
 
 test('real entry: status loss, stale action gating and fresh report evidence', async ({ page }) => {
   const s = await setup(page)
   const card = page.locator(first)
-  await card.locator('.primary').click()
+  await card.locator('.motion').click()
   await expect.poll(() => s.writes.length).toBe(1)
-  await expect(card.locator('.primary')).toBeDisabled()
+  await expect(card.locator('.motion')).toBeDisabled()
   expect(s.writes).toEqual([{ path: '/control/01P01', data: { action: 'pause' } }])
   Object.assign(s.printers[0], { print_state: 'PAUSE', controls: ['resume', 'light', 'stop'] })
-  await expect(card.locator('.panel')).toHaveAttribute('data-state', 'Paused')
-  await expect(card.locator('.primary')).toBeEnabled()
+  await expect(card).toHaveAttribute('data-state', 'Paused')
+  await expect(card.locator('.motion')).toBeEnabled()
   await card.locator('.actions select').first().selectOption('off')
   await expect.poll(() => s.writes.length).toBe(2)
   expect(s.writes[1].data).toEqual({ action: 'light', on: false })
   s.invalid = true
-  await expect(card.locator('.panel')).toHaveAttribute('data-state', 'Stale')
+  await expect(card).toHaveAttribute('data-state', 'Stale')
   await expect(card.locator('.camera img')).toHaveAttribute('src', /stream/)
   await expect(card.locator('.feedNote')).not.toBeEmpty()
   await expect(card.locator('.actions select').first()).toBeDisabled()
   await card.locator('.camera').click()
-  await expect(card.locator('.danger')).toBeDisabled()
+  await expect(card.locator('.act.stop')).toBeDisabled()
   s.invalid = false
-  await expect(card.locator('.danger')).toBeEnabled()
-  await card.locator('.danger').click()
-  await expect(page.locator('dialog')).toBeVisible()
+  await expect(card.locator('.act.stop')).toBeEnabled()
+  await card.locator('.act.stop').click()
+  await expect(card.locator('.confirm')).toBeVisible()
   s.printers[0].started_at = '2026-06-11T00:00:00Z'
-  await expect(page.locator('dialog')).toHaveCount(0)
+  await expect(card.locator('.confirm')).toHaveCount(0)
   await expect(page.locator('.connection')).toBeVisible()
   await expect(page.locator('.connection')).toBeInViewport()
   expect(
@@ -214,7 +206,7 @@ test('real entry: status loss, stale action gating and fresh report evidence', a
       .locator('.connection')
       .evaluate(
         (el) =>
-          el.getBoundingClientRect().bottom <= document.querySelector('.danger')!.getBoundingClientRect().top,
+          el.getBoundingClientRect().bottom <= document.querySelector('.act.stop')!.getBoundingClientRect().top,
       ),
   ).toBe(true)
   expect(s.writes).toHaveLength(2)
@@ -236,7 +228,7 @@ test('a live pause cannot turn the open issue action into Resume', async ({ page
   await expect(page.locator('dialog h2')).toBeInViewport()
   await expect(buttons.last()).toBeInViewport()
   Object.assign(s.printers[0], { print_state: 'PAUSE', controls: ['resume', 'light', 'stop'] })
-  await expect(card.locator('.panel')).toHaveAttribute('data-state', 'Paused')
+  await expect(card).toHaveAttribute('data-state', 'Paused')
   await expect(buttons).toHaveCount(1)
   await page.keyboard.press('Enter')
   await expect(page.locator('dialog')).toHaveCount(0)
@@ -254,20 +246,20 @@ test('Focus reuses the camera, caps live connections and expands only selected h
   await camera.locator('img').evaluate((el) => el.setAttribute('data-original', '1'))
   await camera.click()
   await page.getByRole('tab').first().click()
-  await expect(page.getByText('Accessory', { exact: true })).toBeVisible()
-  await page.getByRole('tab').nth(4).click()
+  await expect(page.locator(first).getByText('Accessory', { exact: true })).toBeVisible()
+  await page.getByRole('tab').nth(2).click()
   expect(s.history).toBe(0)
   await page.locator('aside [aria-expanded]').click()
   await expect(page.locator('aside [role=status]')).toContainText('503')
   await expect(page.getByText('Event number 25', { exact: false })).toBeVisible()
   expect(s.history).toBe(2)
   s.printers[0].frame_age_seconds = 90
-  await expect(camera.locator('.feedNote')).toContainText(/1 min 3[01] sec/)
+  await expect(camera.locator('.feedNote')).toContainText(/\b2m\b/)
   await expect(camera.locator('[data-original]')).toHaveCount(1)
   expect(s.cameras.filter((u) => u === '/camera/01P01/stream')).toHaveLength(1)
   await expect(page.locator('img[data-feed][src]')).toHaveCount(1)
   await page.locator('.back').click()
-  await page.locator('header button[aria-label="Wall settings"]').click()
+  await page.locator('header .tool').last().click()
   await expect(page.locator('dialog select').nth(1)).toHaveValue('4')
   await expect(page.locator('dialog select').nth(2)).toHaveValue('2')
   expect(s.errors).toEqual([])
@@ -277,29 +269,29 @@ test('camera-independent monitoring conflict refreshes without replay; Stop supe
   page,
 }) => {
   const s = await setup(page, 1, '?kiosk=1')
-  await expect(page.locator('.grip')).toHaveCount(0)
+  // An unattended display starts in the full screen layout without wall buttons.
+  await expect(page.locator('.app')).toHaveAttribute('data-mode', 'full')
+  await expect(page.locator('.tool')).toHaveCount(0)
   await page.locator(first + ' .camera').click()
-  await page.getByRole('tab').nth(3).click()
   s.reject = true
   const reads = s.reads
-  await page.getByRole('checkbox').click()
-  await expect(page.locator('.band')).toContainText('Wrong print session')
+  await page.getByRole('switch').click()
+  await expect(page.locator('.side .feedback')).toContainText('Wrong print session')
   await expect.poll(() => s.reads).toBeGreaterThan(reads)
   expect(s.writes).toEqual([{ path: '/detection/01P01', data: { enabled: false, session_id: 'print-1' } }])
   s.reject = false
   s.slow = true
-  await page.locator(first + ' .primary').click()
+  await page.locator(first + ' .motion').click()
   await expect.poll(() => !!s.release).toBe(true)
   s.slow = false
-  await page.locator('.danger').click()
-  await page.locator('dialog .urgent').click()
+  await page.locator('.act.stop').click()
+  await page.locator('.confirm .danger').click()
   await expect.poll(() => s.writes.length).toBe(3)
-  await expect(page.locator('.danger')).toBeDisabled()
+  await expect(page.locator('.act.stop')).toBeDisabled()
   s.release!()
   Object.assign(s.printers[0], { print_state: 'FINISH', outcome: 'finished', controls: ['light', 'stop'] })
-  await expect(page.locator('.danger')).toBeDisabled()
-  await expect(page.locator('.panel')).toHaveAttribute('data-state', 'Finished')
+  await expect(page.locator('.act.stop')).toBeDisabled()
+  await expect(page.locator(first)).toHaveAttribute('data-state', 'Finished')
   expect(s.writes.map((w) => w.data.action)).toEqual([undefined, 'pause', 'stop'])
-  await expect(page.locator('.primary')).toBeEnabled()
   expect(s.errors).toEqual([])
 })

@@ -1,3 +1,5 @@
+import { words } from './format'
+
 /** A spool can be selected even while the feeder reports it empty. */
 export type Slot = {
   /** Zero-based tray number. */
@@ -266,11 +268,11 @@ export type Tile = {
   }
 }
 
-/** Validate the wire color before using it in CSS. */
-export function rgb(slot?: Pick<Slot, 'loaded' | 'color'>) {
-  return slot?.loaded && slot.color && /^[a-f0-9]{8}$/i.test(slot.color)
-    ? '#' + slot.color.slice(0, 6).toUpperCase()
-    : undefined
+/** Validate a wire color before using it in CSS. Printers send RRGGBBAA; print files send #RRGGBB. */
+export function rgb(color?: string) {
+  // The alpha channel carries no display information.
+  const match = /^#?([a-f0-9]{6})(?:[a-f0-9]{2})?$/i.exec(color ?? '')
+  return match ? '#' + match[1].toUpperCase() : undefined
 }
 
 /** Match AMS health codes by both unit and slot, not by color. */
@@ -329,7 +331,7 @@ export function findings(t: Tile) {
     issues.push({
       text:
         d.message ||
-        d.reason?.replaceAll('_', ' ') ||
+        (d.reason && words(d.reason)) ||
         (d.camera_lost
           ? 'Gadget cannot inspect this print. Check the camera.'
           : 'Gadget cannot inspect this print.'),

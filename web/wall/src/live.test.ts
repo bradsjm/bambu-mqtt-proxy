@@ -42,17 +42,14 @@ test('measurement windows survive idle and job changes but not gaps, stale statu
     )
   }
   expect(samples()).toHaveLength(300)
-  expect(trend(samples(), 'Nozzle')).toMatchObject({ low: 6, high: 305, direction: 'Rising' })
+  expect(trend(samples(), 'Nozzle')).toMatchObject({ low: 6, high: 305, line: true })
   fleet = update(fleet, [{ ...t, nozzle_temp: 0 }], 305900)
   expect(samples()).toHaveLength(300)
-  expect(trend(samples(), 'Nozzle').direction).toBe('Falling')
+  expect(trend(samples(), 'Nozzle').low).toBe(0)
   fleet = update(fleet, [{ ...t, nozzle_temp: 20 }], 309000)
   expect(trend(samples(), 'Nozzle').data.slice(-5)).toEqual([0, null, null, null, 20])
-  expect(trend(samples(), 'Nozzle').direction).toBeUndefined()
-  fleet = update(fleet, [{ ...t, nozzle_temp: 20.1 }], 311000)
-  expect(trend(samples(), 'Nozzle').direction).toBe('Stable')
   fleet = update(fleet, [t], 312000)
-  expect(trend(samples(), 'Nozzle').direction).toBeUndefined()
+  expect(trend(samples(), 'Nozzle').data.at(-1)).toBeNull()
   expect(trend(samples(), 'Bed').line).toBe(false)
   expect(stale(fleet).records.P.samples).toEqual([])
   expect(update(fleet, [{ ...t, connected: false }], 313000).records.P.samples).toEqual([])
@@ -88,7 +85,7 @@ test('sparse trays preserve unknown and empty positions and scope faults to one 
   expect(slots[3].active).toBe(true)
 })
 
-test('status is atomic and loss breaks history even if the same job reappears', () => {
+test('status is atomic and loss breaks the measurement window even if the same job reappears', () => {
   for (const bad of [
     null,
     {},
@@ -103,9 +100,10 @@ test('status is atomic and loss breaks history even if the same job reappears', 
   const f = update({ now: 0, records: {} }, tiles, 1)
   const lost = stale(f, 'failed')
   expect(lost.records.P.tile).toBe(f.records.P.tile)
-  expect(derivePanel(t, lost.records.P.history, 2).controls).toEqual([])
+  expect(derivePanel(t, lost.records.P.stale, 2).controls).toEqual([])
   const next = update(lost, [{ ...t, progress: 56 }], 3)
-  expect(Object.keys(next.records.P.history.colors)).toEqual(['56'])
+  expect(next.records.P.stale).toBeUndefined()
+  expect(next.records.P.samples).toHaveLength(1)
   expect(update(next, [], 4).records).toEqual({})
 })
 
@@ -119,7 +117,7 @@ test('Gadget reports one intervention even when the same frame also carries a wa
         warning,
         message: 'Inspection result',
       }
-      const issues = derivePanel({ ...t, detection }, { colors: {} }, 0).issues
+      const issues = derivePanel({ ...t, detection }, false, 0).issues
       expect(issues.map((i) => i.rank)).toEqual([pause_state === 'none' ? 4 : 3])
       expect(issues[0].text).toContain(detection.message)
     }
@@ -132,7 +130,7 @@ test('only exact same-job effects establish motion, never an acknowledgement or 
     expect(matchesEffect(t, { action: 'resume' }, next)).toBe(state === 'RUNNING')
     expect(matchesEffect(t, { action: 'pause' }, next)).toBe(state === 'PAUSED')
     expect(matchesEffect(t, { action: 'stop' }, next)).toBe(['FINISH', 'FAILED'].includes(state))
-    expect(derivePanel(next, { colors: {} }, 0).controls.includes('stop')).toBe(
+    expect(derivePanel(next, false, 0).controls.includes('stop')).toBe(
       ['PREPARE', 'PAUSED', 'RUNNING'].includes(state),
     )
   }
