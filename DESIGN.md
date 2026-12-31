@@ -1,0 +1,67 @@
+# Printer wall and Focus design
+
+The goal is to let an operator spot a problem across the room, then inspect one printer without losing sight of the fleet. This specification describes the proposed [printer wall pilot](docs/wall-architecture.md), not the current `/camwall` page.
+
+## Operator decisions
+
+- Keep the camera central. Show the real frame without tint, synthetic overlays on the part or invented live status.
+- Change information in place. The camera, context, readings and actions keep their positions during updates.
+- Use the reported active filament for the working accent. Drain it on pause. Use a red instruction block for an urgent fault.
+- Show recovery as separate steps. A sent command, a loaded spool, a cleared issue and resumed printing are different observations.
+
+Use the wall to answer: what is happening, does it need me, and when will it finish? Use focus to explain why and act on the evidence. No third dashboard or permanently open tile drawers.
+
+## Wall and focus
+
+- **Wall:** show fleet counts and filters, settings and the optional Auto-arrange switch. Use one panel per printer. Count attention separately from the printer state. Filters combine by union. Show a "Clear filters" action when no printers match. Distinguish no configured printers from no matches and no status yet.
+- **Order:** default to saved manual order, then unseen serials in response order. A dedicated grip supports pointer, touch and arrow-key movement. While Auto-arrange is on, disable manual reordering. Sort by urgency first, then active prints by earliest estimated finish, then remaining printers. Unknown finish comes last within active prints. Break ties by manual order. Freeze order during hover, touch, drag, keyboard interaction or an open dialog. Apply the latest order once interaction ends. Never change a pending action's target.
+- **Focus:** activate the camera or its Details button, not the entire card. Reuse the panel and its data. Show a Wall back button, a named printer switcher with progress rings and issue symbols, and one selected printer. Select from the whole fleet without changing the saved filter. The switcher needs no extra feed. Scroll it horizontally on narrow screens. Keep the active printer visible. Escape closes the top dialog first, then returns to the wall. Restore focus to the camera that opened Focus, along with the saved filter, order and scroll position. If the printer disappears, return to the wall and announce the change.
+- **Layout:** use 12 px outer padding and gutters. Use `repeat(auto-fill,minmax(min(100%,300px),1fr))` by default. Center a lone column up to 480 px. Tile size preferences change the minimum to 280 or 460 px for small or large. At default size expect 1/2/2/4/6 columns at 390/656/936/1280/1920 px respectively. Stack focus below 936 px. At 936 px and above place the five-tab inspector in a 360 px right column. Let the camera take the remaining width. Keep the hardware line below the focused panel. Stack tab content inside narrow inspectors, regardless of viewport.
+- **Camera:** compact aspect ratio 1.52:1. Use 16:9 in desktop focus. Fit the whole frame in focus, with dark letterboxing. Reserve the box before loading. Keep name/model and state capsules at the top corners. Show job and layer bottom left, percentage bottom right. Use dark backing at least 70% opaque behind overlaid text. Mark stale frames with their age. If no frame is available, show the reason and retry state in the same box.
+- **Geometry:** 20 px corner radius, subtle border and `0 2px 6px #00000015` shadow. Use 34 px capsules, a 6 px progress edge, then 61/61/69 px minimums for context, readings and actions. Focus uses 51/57/63 px, or 54/54/61 px below 656 px. Keep four reading positions and three action positions. Under 450 px panel width use 29 px capsules, 28–30 px percentage and 10 px insets. Otherwise use 39 px percentage and 16 px insets. Reserve width for 100%, the longest speed label, multi-day durations and unknown times. Truncate names with an ellipsis only when the full name remains accessible. Let enlarged text wrap. Never clip an emergency instruction. Place full fleet emergencies outside the fixed panel.
+- **Type and color:** use local Mona Sans, tabular digits and Phosphor icons. Use 12–14 px labels, 15–18 px readings and 20 px headings. Light and dark surroundings follow the system theme. Use ink `#101619` on mint `#a4efdb`, gold `#ffdd8e`, warm-up `#d8f1eb`, pause `#e2e4e6` and idle `#e9ecee`. Use white on fault `#ba1824` and ink on amber `#ffdf91`. Use mint and gold as the reference accents for the simulator sample. These text pairs have at least 6.4:1 contrast. For other valid colors mix 36% opaque filament RGB with 64% white in sRGB. Keep actual swatches outlined. Missing, empty or ambiguous active filament uses the neutral accent. Keep text, icon and high-contrast progress track independent of hue. A red spool is not an alarm.
+- **Interaction:** use 44 px minimum hit areas, visible keyboard focus and text alternatives for icons. Use native buttons and modal confirmation. Implement the ARIA tab pattern with one tab stop, arrows, Home and End. Keep focus and selected tab through polls and stage changes. Announce changes to alerts, command outcomes and connection, not telemetry ticks. Use 150–200 ms transform or opacity transitions for progress, selection, movement and zoom. Interrupt on newer state. Do not delay alerts. Remove transitions under reduced motion. Maintain WCAG AA contrast, including 3:1 for essential graphics.
+
+## Panel slots by operator task
+
+For an observed material change, retain the previous color on the completed edge. Start a new segment at the observed progress. Never reconstruct earlier colors from past events or 3MF metadata. A late join starts with a neutral past segment. Hatch paused progress and keep the last percentage.
+
+The final two readings default to chamber temperature and power draw (W). Replace unavailable readings in order with bed, nozzle, layer or remaining filament values not already shown. If none apply, reserve the cell with a dash. Do not substitute zero for missing data.
+
+| Operator task | Camera and context | First two readings | Primary action |
+|---|---|---|---|
+| Choose a printer | Idle, loaded swatches and nozzle diameter. No fake 0% or clear-bed claim. | Nozzle, bed | Details |
+| Verify a job | Current preview, required bed surface. Do not claim the installed plate type is verified. Show slicer warnings with the job. | Nozzle, bed | Details |
+| Wait for heat or calibration | Exact reported stage. Nozzle and bed actual/target bars when targets exist. | Selected filament, latest occupancy result | Details |
+| Watch layer 1 | Layer 1, sliced first-layer duration if current, inspection pending only if enabled. | Nozzle, bed | Pause if offered |
+| Monitor production | Job, layer, percentage, start, time left and local finish including day rollover. | Active material/slot, Gadget status and score age | Pause |
+| Change material | Name the operation. Show the selected slot, not a prediction of the next extrusion. | Nozzle, bed | Pause if offered |
+| Resolve an issue | Keep actual motion state. Replace timing with the reason and next action. | Affected slot or sensor, related value | How to fix |
+| Wait while paused | Neutral progress, no advancing finish estimate. Show unresolved reason or the reported loaded slot. | Material, bed | Resume if offered |
+| Wait for resumption | Retain pending feedback until the printer reports running. Restore color and current estimate then. | Production readings | Pause |
+| Collect or diagnose | Distinguish finished, failed, canceled and unknown end. Show actual end or upper bound, plus bed temperature. | Nozzle, last material if known | Details |
+| Return to idle | Use reported state. Removal is a simulator step, not a sensor event. | Idle readings | Details |
+
+Light and current speed keep the second and third positions. Use a pressed state for light and a four-profile menu for speed. Disable unavailable controls. In focus, Details selects Job. Keep Stop print separate in the hardware line. From the wall, opening the camera enters Focus, where Stop print is directly accessible without a menu. Require one confirmation showing the printer and job name. How to fix opens an issue dialog in either view. Show the full cause, affected part, reported intervention, next action and available reference links. Closing the dialog sends no command. Never add Start, Collect or simulated reload to the live wall.
+
+**Exceptions:** thermal trips override both views, filters and dialogs with a persistent fleet notice naming the source and reporting actual command outcomes. Keep concurrent conditions accessible. Mark stale proxy data or an offline printer before presenting old readings. Then prioritize serious faults, unconfirmed automatic interventions, user action, warnings, inspection loss and routine information. Show one leading issue and a count linking to all findings. Keep ordinary pauses neutral. Keep showing the actual printer state during an alert. Do not dismiss an alert when clicked.
+
+## Focus information architecture
+
+Show nozzle diameter and type, Wi-Fi signal in dBm and Stop print in the hardware line. Keep it below the camera panel in the left column on desktop. In stacked Focus it separates the panel from the tabs. Use five equal tabs, each at least 44 px high. Default to Job. Remember the chosen tab per serial during this visit. Keep all five tabs. Show unavailable data explicitly without claiming a check passed.
+
+| Tab | Always accessible when supplied | Expand on demand |
+|---|---|---|
+| Job | Current or last 3MF render, plate name and index, required bed surface and elapsed time. Slice and first-layer estimates, object count, weight, material colors, grams, meters and warnings. | Object names/counts, layer height, infill, supports, source, designer, title, description, license, retrieval time |
+| Filament | Every AMS unit and slot, temperature, humidity percentage, active/empty/unknown state, remaining percentage, external spool and affected slots. | Selected spool brand, material, color and nozzle range. Keep selection separate from active filament. |
+| Checks | Gadget monitoring, score (1–10) with age, inspected layer, next check, toggle scope, latest plate occupancy check and first-layer result. | Clarity, thresholds, findings, warning versus intervention, request outcome, fallback, processing, suspension and reason |
+| Printer | Temperatures and targets, four fan speeds, accessory links, chamber trend/rate, power, hardware, speed and camera state. | Serial, SD card, sensor, light, native inspection flags, timelapse, report/frame ages, link to `/config` for safety and notification settings |
+| Activity | All current issues with issue codes and reference links, then newest events first | Up to 50 in-memory entries. Keep full text, timestamps, severity and links. |
+
+## Design acceptance checks
+
+| Check | Required result |
+|---|---|
+| Geometry | At 320, 360, 390, 430, 656, 728, 936, 1280 and 1920 px compare the four regions across scenarios. No movement beyond 1 CSS px at fixed density and text size. Include delayed fonts, long labels, 100%, overnight estimates, both themes and reduced motion. Separately verify wrapping and access at 200% text size. |
+| Interaction | Keyboard and touch reach all controls. Tabs, scroll and focus survive polling. Cancel sends nothing. Auto-arrange freezes during interaction. Alerts cannot retarget a command. |
+| Evidence | Cover missing modules, unknown contributions, stale camera, lost polls, stale tokens, changed jobs, active warnings, reload while paused, late responses, Stop supersession and recovery. Fixtures make no live requests. |
