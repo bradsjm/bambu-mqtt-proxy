@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'preact/hooks'
 import type { ComponentChildren } from 'preact'
-import { gadget, rgb, spools, type Tile } from './modules'
-import { Trace } from './Traces'
+import { rgb, spools, type Tile } from './modules'
+import { Measurement, Trace } from './Traces'
 import { meters } from './trends'
 import { material } from './Rack'
-import { clock, duration, reading, value, type Panel } from './panel'
+import { clock, duration, gadget, reading, value, type Panel } from './panel'
 import { cause } from './live'
 import { Preview, type PanelProps } from './PrinterPanel'
 
@@ -56,13 +56,11 @@ function Job({ p }: { p: Panel }) {
       <Row name="Required surface">{plate?.bed_type}</Row>
       <Row name="Elapsed">
         {preview.current && t.started_at && end != null
-          ? duration(Math.floor((end - Date.parse(t.started_at)) / 60000))
+          ? duration((end - Date.parse(t.started_at)) / 1000)
           : '—'}
       </Row>
-      <Row name="Slice estimate">
-        {plate?.estimated_seconds != null ? duration(Math.round(plate.estimated_seconds / 60)) : '—'}
-      </Row>
-      <Row name="First layer">{reading(plate?.first_layer_seconds, ' s')}</Row>
+      <Row name="Slice estimate">{duration(plate?.estimated_seconds)}</Row>
+      <Row name="First layer estimate">{duration(plate?.first_layer_seconds)}</Row>
       <Row name="Objects">{meta?.objects?.reduce((n, o) => n + o.count, 0)}</Row>
       <Row name="Planned material">{reading(plate?.weight_g, ' g')}</Row>
       {meta?.materials?.map((m) => (
@@ -159,12 +157,10 @@ function Checks({ p, send, record }: PanelProps) {
         <>
           <Row name="Monitoring">{d.state}</Row>
           <Row name="Score">{gadget(d)}</Row>
-          <Row name="Last inspection">
-            {value(d.age_seconds == null ? undefined : Math.round(d.age_seconds), ' s ago')}
-          </Row>
+          <Row name="Last inspection">{d.age_seconds == null ? '—' : duration(d.age_seconds) + ' ago'}</Row>
           <Row name="Inspected layer">{d.last_inspected_layer}</Row>
           <Row name="Next check">
-            {value(d.next_check_seconds == null ? undefined : Math.ceil(d.next_check_seconds), ' s')}
+            {duration(d.next_check_seconds == null ? undefined : Math.ceil(d.next_check_seconds))}
           </Row>
           <label class="switch">
             <input
@@ -254,24 +250,18 @@ function Printer({ p, record, history }: PanelProps) {
     live = !!history
   return (
     <>
-      <small class="chartScale flex justify-between">
-        <span>5 min ago</span>
-        <span>Now</span>
-      </small>
-      {meters.map((meter, i) => {
-        // Preserve targets and readings even before a trace exists.
-        const n = [t.nozzle_temp, t.bed_temp, t.chamber_temp, t.pandapwr?.power_w][i],
-          target = [t.nozzle_target, t.bed_target][i]
-        return (
-          <div class="curve" key={meter} data-meter={meter}>
-            <Row name={meter}>
-              {reading(n, meter === 'Power' ? ' W' : ' °C')}
-              {target != null && target > 0 ? ' / ' + reading(target) : ''}
-            </Row>
+      <small class="block text-right">Last 5 min</small>
+      {meters.map((meter) => (
+        <div class="curve" key={meter} data-meter={meter}>
+          <div>
+            <small>{meter}</small>
+            <Measurement tile={t} meter={meter} detail />
+          </div>
+          <div class="history">
             <Trace wide samples={record.samples} meter={meter} />
           </div>
-        )
-      })}
+        </div>
+      ))}
       <h2>{t.model}</h2>
       <Row name="Panda Breath">{t.pandabreath?.link}</Row>
       {t.pandabreath && (
@@ -300,10 +290,8 @@ function Printer({ p, record, history }: PanelProps) {
         <Row name="Timelapse">{t.timelapse}</Row>
         <Row name="Native first layer">{t.first_layer_inspection}</Row>
         <Row name="Native spaghetti detection">{t.spaghetti_detection}</Row>
-        <Row name="Report age">{reading(t.freshness?.last_report_age_seconds, ' s')}</Row>
-        <Row name="Frame age">
-          {value(t.frame_age_seconds == null ? undefined : Math.round(t.frame_age_seconds), ' s')}
-        </Row>
+        <Row name="Report age">{duration(t.freshness?.last_report_age_seconds)}</Row>
+        <Row name="Frame age">{duration(t.frame_age_seconds)}</Row>
       </details>
       {Object.entries(t.modules ?? {}).map(([name, m]) => (
         <div key={name}>

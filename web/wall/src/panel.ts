@@ -1,4 +1,4 @@
-import { findings, gadget, rgb, spools, type Tile } from './modules'
+import { findings, rgb, spools, type Tile } from './modules'
 
 /** The profile names match the control endpoint. */
 export const profiles = ['silent', 'standard', 'sport', 'ludicrous']
@@ -138,11 +138,28 @@ export function clock(time: number | string | undefined, now?: number) {
   return (diff > 0 ? '+' + diff + 'd ' : '') + date.toTimeString().slice(0, 5)
 }
 
-/** Compact durations keep multi-day estimates readable. */
-export function duration(minutes?: number) {
-  if (minutes == null) return '—'
-  if (minutes >= 1440) return Math.floor(minutes / 1440) + 'd ' + (Math.floor(minutes / 60) % 24) + 'h'
-  return (minutes >= 60 ? Math.floor(minutes / 60) + 'h ' : '') + (minutes % 60) + 'm'
+/** Show the two largest units, carrying rounded seconds across minute and day boundaries. */
+export function duration(seconds?: number) {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—'
+  // Preserve short slice estimates without counting down the slicer's prediction.
+  const total = Math.round(seconds),
+    minutes = Math.floor(total / 60),
+    hours = Math.floor(minutes / 60),
+    days = Math.floor(hours / 24)
+  if (days) return days + (days === 1 ? ' day' : ' days') + (hours % 24 ? ' ' + (hours % 24) + ' hr' : '')
+  if (hours) return hours + ' hr' + (minutes % 60 ? ' ' + (minutes % 60) + ' min' : '')
+  if (minutes) return minutes + ' min' + (total % 60 ? ' ' + (total % 60) + ' sec' : '')
+  return total + ' sec'
+}
+
+/** Age belongs with the score. No score implies neither success nor failure. */
+export function gadget(d: Tile['detection']) {
+  if (!d) return '—'
+  if (!d.enabled || d.suspended || d.camera_lost || !d.quality)
+    return d.suspended ? 'Suspended' : d.camera_lost ? 'No camera' : d.state
+  return (
+    d.quality + '/10 · ' + (d.age_seconds != null && d.age_seconds > 120 ? '>2 min' : duration(d.age_seconds))
+  )
 }
 
 /** Shared phase, readings, context and actions for either viewport. */
@@ -191,15 +208,12 @@ export function derivePanel(t: Tile, obs: Observations, now: number) {
   const nozzle = reading(t.nozzle_temp, ' °C', 0)
   // A missing bed reading is not a cold bed.
   const bed = reading(t.bed_temp, ' °C', 0)
-  if (state === 'Preparing')
-    Object.assign(readings, { Filament: material, Plate: t.platecheck?.state ?? '—' })
-  else if (state === 'Printing')
+  if (state === 'Printing')
     Object.assign(readings, {
       Filament: material,
       Gadget: gadget(t.detection),
     })
   else if (state === 'Paused') Object.assign(readings, { Filament: material, Bed: bed })
-  else if (ended) Object.assign(readings, { Nozzle: nozzle, Filament: material })
   else Object.assign(readings, { Nozzle: nozzle, Bed: bed })
   // Preserve four positions even on a minimal printer.
   const fallback: Record<string, string> = {

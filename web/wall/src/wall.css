@@ -232,8 +232,8 @@ article {
   --inset: 14px;
   --cap: 32px;
   --pc: 2.125rem;
-  --band: 4.5rem;
-  --meters: 4.625rem;
+  --band: 3.5rem;
+  --meters: 5.25rem;
   --actions: 4.5rem;
   border-radius: 14px;
   background: var(--card);
@@ -426,7 +426,19 @@ article {
   overflow: hidden;
   background: light-dark(#18395625, #0b111773);
   margin: 0 var(--inset);
-  transform: translateY(12px);
+  transform: translateY(6px);
+}
+.context:has(.adhesion) {
+  background: none;
+  box-shadow: none;
+}
+.band.adhesion {
+  gap: 8px;
+  justify-content: flex-start;
+  font-size: 1rem;
+}
+.adhesion .icon {
+  color: light-dark(#1965ae, #89c7ff);
 }
 .context:not(:has(.timing)) .edge {
   position: absolute;
@@ -477,14 +489,6 @@ article {
   text-align: center;
 }
 
-.stack {
-  flex-direction: column;
-  gap: 2px;
-  font-size: 0.76rem;
-}
-.stack strong {
-  font-size: 0.875rem;
-}
 .preview {
   width: 44px;
   height: 44px;
@@ -492,8 +496,7 @@ article {
 }
 .timing,
 .readings,
-.actions,
-.heaters {
+.actions {
   display: grid;
   align-items: center;
   gap: 5px;
@@ -520,15 +523,31 @@ article {
   font-size: 0.9rem;
   letter-spacing: -0.03em;
 }
-.heaters {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  width: 100%;
-  font-size: 0.75rem;
+.measurement {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  line-height: 1.15;
+}
+.measurement strong {
+  font-size: 1.4375rem;
+  font-weight: 690;
+  letter-spacing: -0.04em;
+}
+@container (width < 30rem) or (39rem <= width < 44rem) {
+  .readings .measurement[data-heating] span {
+    flex-basis: 100%;
+  }
+}
+.measurement span {
+  font-size: 0.8125rem;
+  color: var(--dim);
+  font-weight: 540;
 }
 .heatTrack {
   display: block;
-  height: 8px;
+  height: 5px;
   margin-top: 5px;
   border-radius: 5px;
   overflow: hidden;
@@ -549,6 +568,7 @@ article {
 }
 .readings {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
   min-height: var(--meters);
   padding-top: 12px;
   align-items: start;
@@ -592,8 +612,8 @@ article {
   color: light-dark(#007766, #6ae4c3);
 }
 .readings .spark {
-  height: 22px;
-  max-width: 79px;
+  height: 16px;
+  max-width: 68px;
   margin-top: 3px;
 }
 .spark .mc-root {
@@ -612,21 +632,97 @@ article {
   stroke-linecap: round;
 }
 .curve {
-  padding: 6px 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 10px 0;
+  min-height: 77px;
   border-bottom: 1px solid var(--line);
 }
-.curve .pair {
-  border: 0;
+.curve .heatTrack {
+  max-width: 100px;
 }
-.chartScale,
-.curve .spark,
-.curve .spark + small {
-  width: min(100%, 254px);
-  margin-inline: auto;
+.curve .history {
+  margin-left: auto;
+  text-align: right;
 }
-.curve .spark {
-  height: 62px;
-  margin-bottom: 5px;
+.history .spark {
+  height: 18px;
+  width: 78px;
+  margin: 0 0 5px auto;
+}
+.history small span {
+  white-space: nowrap;
+}
+[data-meter='Bed'] .spark {
+  color: light-dark(#2068af, #79baff);
+}
+/* Use one shared row on wide panels, regardless of the current phase. */
+@container (width >= 39rem) {
+  .telemetry {
+    display: grid;
+    grid-template-columns: minmax(190px, 29%) minmax(0, 1fr);
+  }
+  .context {
+    display: grid;
+    min-height: var(--meters);
+    position: relative;
+    align-content: center;
+    background: none;
+    box-shadow: none;
+  }
+  .context::after {
+    content: '';
+    position: absolute;
+    right: 0;
+    top: 14px;
+    bottom: 8px;
+    border-right: 1px solid var(--line);
+  }
+  .band {
+    padding-inline: 10px;
+    justify-content: flex-start;
+    text-align: left;
+    font-size: 0.95rem;
+  }
+  .band.flex-col {
+    align-items: flex-start;
+    justify-content: center;
+  }
+  .timing {
+    grid-template-columns: 1fr 1fr;
+    gap: 1px;
+  }
+  .timing strong {
+    grid-column: 1/-1;
+    grid-row: 1;
+    text-align: center;
+  }
+  .timing span,
+  .timing b {
+    font-size: 0.72rem;
+  }
+
+  .readings {
+    gap: 14px;
+  }
+}
+@container (width < 30rem) {
+  .readings {
+    gap: 6px;
+    min-height: 6rem;
+  }
+  .readings .measurement strong {
+    font-size: 1.375rem;
+  }
+  .readings .measurement span {
+    font-size: 0.75rem;
+  }
+  .readings .heatTrack {
+    margin-top: 4px;
+  }
 }
 .actions {
   grid-template-columns: 1fr 0.82fr 1.08fr;
@@ -940,7 +1036,7 @@ dialog button {
 }
 @container (width<332px) {
   .readings {
-    gap: 3px;
+    gap: 5px;
   }
   .readings dd {
     font-size: 0.79rem;
@@ -952,10 +1048,9 @@ dialog button {
     display: none;
   }
   .direction {
-    display: inline;
-    margin-left: 2px;
+    display: block;
+    font-size: 1rem;
   }
-  .heaters,
   .timing span {
     font-size: 0.68rem;
   }
@@ -1040,7 +1135,6 @@ dialog button {
   .actions .primary {
     grid-column: 1/-1;
   }
-  .heaters,
   .timing {
     grid-template-columns: 1fr 1fr;
     gap: 4px;
@@ -1103,44 +1197,69 @@ dialog button {
 .rack {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  background: #21262d;
+  padding: 5px 8px 7px;
+  min-height: 105px;
+  background: linear-gradient(#30363e, #20252c);
   color: #f6f8fb;
-  gap: 1px;
 }
 .noFeeders {
   place-items: center;
-  min-height: 105px;
+}
+.rack:has(.bank + .external) {
+  grid-template-columns: minmax(0, 4fr) minmax(0, 1fr);
 }
 .bank,
 .external {
+  display: grid;
+  grid-template-rows: minmax(18px, auto) 1fr;
+  gap: 3px;
   min-width: 0;
-  background: linear-gradient(175deg, #32373f, #1c2026);
-  padding: 9px 10px;
 }
-.unitname {
+.bank + .external {
+  grid-column: 2;
+  grid-row: 1 / span var(--units);
+  border-left: 1px solid #ffffff38;
+}
+.bank + .bank {
+  border-top: 1px solid #ffffff29;
+}
+.unitname,
+.external > span {
   display: flex;
-  justify-content: space-between;
-  font-size: 0.72rem;
-  color: #ccd2d9;
-  padding: 0 3px 6px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  color: #e2e7ef;
+  font-size: 0.75rem;
+  font-weight: 640;
+  line-height: 1.1;
 }
-.unitname b {
-  color: white;
+.unitname::before,
+.unitname::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid #ffffff29;
+  margin-inline: 4px;
+}
+.unitname span {
+  font-weight: 500;
 }
 .bays {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 3px;
 }
 .bay {
   background: none;
   border: 0;
   border-radius: 6px;
-  min-width: 0;
-  padding: 0;
-  gap: 5px;
+  padding: 0 1px;
+  gap: 4px;
   color: inherit;
-  line-height: 1.15;
+  line-height: 1.18;
+  flex-direction: column;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
 }
 .cassette {
   display: grid;
@@ -1151,8 +1270,8 @@ dialog button {
   position: relative;
   display: grid;
   place-items: center;
-  width: 39px;
-  height: 41px;
+  width: 36px;
+  height: 34px;
 }
 .reel,
 .vacant {
@@ -1220,10 +1339,10 @@ dialog button {
   gap: 5px;
   background: #13171c;
   border-radius: 4px;
-  height: 14px;
-  min-width: 29px;
+  height: 16px;
+  min-width: 34px;
   font-weight: 630;
-  font-size: 10px;
+  font-size: 0.6875rem;
   color: #c6cdd9;
 }
 .led {
@@ -1268,34 +1387,17 @@ dialog button {
   }
 }
 .slotInfo {
-  display: flex;
-  flex-direction: column;
-  text-align: left;
-  gap: 3px;
+  max-width: 100%;
+  text-wrap: balance;
+  font-size: 0.75rem;
+  font-weight: 600;
   letter-spacing: -0.15px;
-  font-size: 0.7rem;
-  font-weight: 610;
 }
 .leftpct {
   color: #d2d9e2;
   font-weight: 530;
-}
-
-.alarm .feeder {
-  color: #fff;
-}
-.alarm .led {
-  animation: none;
-}
-.offline .alarm .led {
-  background: #525e6d;
-  box-shadow: none;
-}
-.rack:not(.expanded) .bank .slotInfo {
-  flex: 1;
-}
-.slotInfo {
-  min-width: 0;
+  display: inline-block;
+  margin-inline: 3px;
 }
 .bay[aria-pressed='true'] {
   outline: 1px solid #83bbff;
@@ -1328,135 +1430,147 @@ dialog button {
   background: #13171c;
   box-shadow: none;
 }
-.rack:not(.expanded) {
-  min-height: 105px;
-}
-.rack.multi .bank {
-  padding: 4px 5px;
-  display: grid;
-  grid-template-columns: 32px minmax(0, 1fr);
-  gap: 2px;
-  align-items: center;
-}
-.multi .unitname {
-  display: block;
-  text-align: center;
-  padding: 0;
-}
-.multi .unitname span {
-  display: none;
-}
-.multi .cassette {
-  gap: 2px;
-}
-.multi .reelArea {
-  width: 26px;
-  height: 25px;
-}
-.multi .bay {
-  gap: 4px;
-}
-.multi .feeder {
-  min-width: 25px;
-  height: 13px;
+.rack.offline .alarm .led {
+  background: #525e6d;
+  box-shadow: none;
 }
 .rack.expanded {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-}
-.expanded .bank {
-  container-type: inline-size;
+  min-height: 140px;
+  padding-block: 9px;
 }
 .expanded .bay {
-  flex-direction: column;
   gap: 6px;
-  padding: 5px 1px;
-  justify-content: flex-start;
+  padding-block: 3px;
 }
 .expanded .slotInfo {
-  flex-direction: row;
-  gap: 4px;
-  max-width: 100%;
-  font-size: 0.76rem;
-  flex-wrap: wrap;
-  justify-content: center;
+  font-size: 0.875rem;
 }
 .expanded .reelArea {
-  width: 49px;
+  width: 52px;
   height: 51px;
 }
 .expanded .feeder {
   min-width: 38px;
   height: 18px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .expanded .led {
   width: 8px;
   height: 8px;
 }
-.external {
-  display: flex;
+.expanded:not(:has(.external)) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+}
+.multi {
+  padding-block: 2px;
+}
+.multi .bank {
+  grid-template-columns: 32px minmax(0, 1fr);
+  grid-template-rows: auto;
   align-items: center;
-  justify-content: space-evenly;
-  font-size: 0.8rem;
+  gap: 2px;
+  padding-block: 3px;
 }
-.external .bay {
-  padding: 4px 6px;
+.multi .unitname {
+  font-size: 0.6875rem;
+  display: block;
 }
-.rack:not(.expanded):has(.external):has(.bank) {
-  grid-template-columns: minmax(0, 1fr) 44px;
-}
-.rack:not(.expanded) .bank + .external {
-  grid-column: 2;
-  grid-row: 1 / span var(--units);
-  padding: 0;
-}
-.rack:not(.expanded) .bank + .external > span {
+.multi .unitname span,
+.multi .unitname::before,
+.multi .unitname::after {
   display: none;
 }
-.rack:not(.expanded) .bank + .external .bay {
-  flex-direction: column;
-  max-width: 100%;
+.multi .bank .bay {
+  flex-direction: row;
+  gap: 4px;
 }
-@container (width<350px) {
-  .rack.multi .bank {
-    grid-template-columns: 24px minmax(0, 1fr);
+.multi .bank .reelArea {
+  width: 25px;
+  height: 25px;
+}
+.multi .bank .feeder {
+  min-width: 25px;
+  height: 14px;
+  gap: 3px;
+}
+.multi .bank .slotInfo {
+  font-size: 0.6875rem;
+  min-width: 0;
+}
+.multi .bank .leftpct {
+  display: block;
+  margin: 0;
+}
+@container (width < 35rem) {
+  .rack {
+    padding-inline: 3px;
   }
-  .bank {
-    padding-inline: 4px;
+  .rack:not(.expanded) .slotInfo,
+  .external > span {
+    font-size: 0.6875rem;
   }
-  .bay {
-    gap: 3px;
+  .rack.mini {
+    padding-block: 4px;
   }
-  .slotInfo,
-  .multi .unitname {
-    font-size: 0.62rem;
+  .mini .bay {
+    gap: 2px;
   }
   .mini .reelArea {
-    width: 32px;
+    height: 22px;
+    width: 26px;
+  }
+  .mini .feeder {
+    height: 14px;
+  }
+  .rack.expanded {
+    padding-block: 5px;
+  }
+  .rack:has(.bank + .external) > * {
+    grid-template-rows: minmax(24px, auto) 1fr;
+  }
+  .expanded .reelArea {
+    width: 40px;
+    height: 40px;
   }
 }
-@container (width<24rem) {
-  .rack:not(.expanded):has(.external) .bank {
-    .bay {
-      gap: 2px;
-    }
-    .feeder {
-      min-width: 21px;
-      gap: 2px;
-    }
-    .reelArea {
-      width: 21px;
-    }
+@container (width < 26rem) {
+  .expanded .slotInfo {
+    font-size: 0.75rem;
+  }
+  .multi .bank .bay {
+    gap: 2px;
+  }
+  .multi .bank .slotInfo {
+    font-size: 0.625rem;
+  }
+  .multi .bank {
+    grid-template-columns: 29px minmax(0, 1fr);
+  }
+  .reelArea {
+    width: 30px;
   }
 }
-@container (width<17rem) {
-  .bank .bay {
+@container (width < 18rem) {
+  .multi .bank .bay {
     flex-direction: column;
   }
-  .slotInfo {
-    text-align: center;
-    max-width: 100%;
+  .external > span {
+    overflow-wrap: anywhere;
   }
+  .bank .bay {
+    min-width: 0;
+  }
+  .feeder {
+    min-width: 0;
+    height: auto;
+    flex-wrap: wrap;
+  }
+  .unitname,
+  .external > span {
+    flex-wrap: wrap;
+  }
+}
+@container (width < 17rem) {
   .spools {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

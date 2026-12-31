@@ -65,8 +65,8 @@ function Bay({
         </span>
       </span>
       <span class="slotInfo">
-        <span class="truncate">{material(s)}</span>
-        {s.loaded && <span class="leftpct">{value(amount, '%')}</span>}
+        <span>{material(s)}</span>
+        {amount != null && <span class="leftpct">{value(amount, '%')}</span>}
       </span>
     </button>
   )
@@ -95,16 +95,19 @@ export function Rack(props: PanelProps) {
       role="group"
       aria-label={p.t.name + ', filament'}
       style={{ '--units': units.length }}
-      class={'rack ' + mode + (focus ? ' expanded' : units.length > 1 ? ' multi' : ' mini')}
+      class={'rack ' + mode + (focus ? ' expanded' : units.length > 1 && !external ? ' multi' : ' mini')}
     >
       {units.map((u) => (
         <div class="bank" key={u.id}>
           <div class="unitname">
             <b>AMS {u.id + 1}</b>
-            <span>
-              {u.humidity == null ? 'Humidity —' : u.humidity + '% humidity'} ·{' '}
-              {reading(u.temp, ' °C', focus ? 1 : 0)}
-            </span>
+            {(u.humidity != null || u.temp != null) && (
+              <span>
+                {u.humidity != null && u.humidity + '% humidity'}
+                {u.humidity != null && u.temp != null && ' · '}
+                {u.temp != null && reading(u.temp, ' °C', focus ? 1 : 0)}
+              </span>
+            )}
           </div>
           <div class="bays">
             {slots

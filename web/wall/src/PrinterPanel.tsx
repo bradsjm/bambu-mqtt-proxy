@@ -2,8 +2,8 @@ import { useId, useState } from 'preact/hooks'
 import { profiles, type Device, type Command } from './panel'
 import { rgb } from './modules'
 import { Rack } from './Rack'
-import { Trace } from './Traces'
-import { clock, duration, reading, value, type Panel } from './panel'
+import { Measurement, Trace } from './Traces'
+import { clock, duration, value, type Panel } from './panel'
 
 /** A shared Phosphor symbol; interactive parents own accessible names. */
 export function Icon({ name }: { name: string }) {
@@ -69,7 +69,7 @@ function Camera({ p, image, open, focus }: { p: Panel; image?: string; open: () 
       </span>
       {retained && (
         <span id={id + '-frame'} class="age">
-          Last frame · {reading(t.frame_age_seconds, ' s', 0)}
+          Last frame · {duration(t.frame_age_seconds)}
         </span>
       )}
       <span id={id + '-foot'} class="foot flex items-end justify-between gap-2">
@@ -132,32 +132,9 @@ function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => vo
   if (feedback) return <div class="band">{feedback}</div>
   if (state === 'Preparing')
     return (
-      <div class="band stack">
-        <strong>{context}</strong>
-        <div class="heaters">
-          {(['nozzle', 'bed'] as const).map((part) => {
-            // A positive target is required to show heat progress.
-            const actual = t[`${part}_temp`],
-              target = t[`${part}_target`]
-            return (
-              <span key={part} class="capitalize">
-                {part} {reading(actual, '', 0)}
-                {target != null && target > 0 ? ' / ' + reading(target, '', 0) : ''}
-                {actual != null || (target != null && target > 0) ? ' °C' : ''}
-                <span class="heatTrack">
-                  {target != null && target > 0 && actual != null && (
-                    <i
-                      style={{
-                        clipPath:
-                          'inset(0 ' + (100 - Math.min(100, Math.max(0, (100 * actual) / target))) + '% 0 0)',
-                      }}
-                    />
-                  )}
-                </span>
-              </span>
-            )
-          })}
-        </div>
+      <div class="band flex-col">
+        {context}
+        {t.platecheck?.state && <small>Plate check · {t.platecheck.state}</small>}
       </div>
     )
   if (state === 'Idle')
@@ -177,18 +154,9 @@ function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => vo
     )
   if (state === 'First layer')
     return (
-      <div class="band stack">
-        <strong>
-          First layer ·{' '}
-          {reading(
-            t.jobpreview?.job_preview.current
-              ? t.jobpreview.job_metadata?.plate?.first_layer_seconds
-              : undefined,
-            ' s',
-            0,
-          )}
-        </strong>
-        {t.platecheck?.first_layer?.state === 'idle' ? 'Inspection after layer 1' : 'Check adhesion'}
+      <div class="band adhesion">
+        <Icon name="eye" />
+        Check adhesion
       </div>
     )
   if (state === 'Printing')
@@ -197,18 +165,13 @@ function ContextBand({ p, openIssue, feedback }: { p: Panel; openIssue: () => vo
         <span>
           Started<b>{clock(t.started_at)}</b>
         </span>
-        <strong>{p.left == null ? '—' : duration(p.left) + ' left'}</strong>
+        <strong>{p.left == null ? '—' : duration(p.left * 60) + ' left'}</strong>
         <span>
           Finish<b>{clock(p.eta, p.now)}</b>
         </span>
       </div>
     )
-  return (
-    <div class="band">
-      {context}
-      {p.ended ? ' · Bed ' + reading(t.bed_temp, ' °C', 0) : ''}
-    </div>
-  )
+  return <div class="band">{context}</div>
 }
 
 /** Four reserved positions allow missing accessories without layout changes. */
@@ -227,13 +190,23 @@ function Readings({ p, record, visible }: PanelProps) {
             <dt>{name}</dt>
             <dd title={formatted}>
               {slot && rgb(slot) && <i class="swatch" style={{ background: rgb(slot) }} />}
-              {main}
+              {name === 'Nozzle' || name === 'Bed' || name === 'Power' || name === 'Chamber' ? (
+                <Measurement tile={p.t} meter={name} />
+              ) : (
+                main
+              )}
               {visible && (name === 'Chamber' || name === 'Power') ? (
                 <Trace samples={record.samples} meter={name} />
               ) : (
-                <small>
-                  {slot?.unit ? 'AMS ' + (slot.unit.id + 1) + ' · ' + (slot.id + 1) : slot ? 'External' : age}
-                </small>
+                (slot || age) && (
+                  <small>
+                    {slot?.unit
+                      ? 'AMS ' + (slot.unit.id + 1) + ' · ' + (slot.id + 1)
+                      : slot
+                        ? 'External spool'
+                        : age}
+                  </small>
+                )
               )}
             </dd>
           </div>
@@ -370,11 +343,13 @@ export function PrinterPanel(props: PanelProps) {
           <Camera p={p} image={record.image} open={() => open('camera')} focus={focus} />
           {props.children}
         </div>
-        <div class="context">
-          <Edge p={p} />
-          <ContextBand p={p} openIssue={() => open('issue')} feedback={record.feedback} />
+        <div class="telemetry">
+          <div class="context">
+            <Edge p={p} />
+            <ContextBand p={p} openIssue={() => open('issue')} feedback={record.feedback} />
+          </div>
+          <Readings {...props} />
         </div>
-        <Readings {...props} />
         <Actions {...props} />
         <span class="sr-only" role="status">
           {p.status} {p.issues[0]?.text} {record.feedback}

@@ -19,7 +19,7 @@ const tabler = (await Bun.file('node_modules/@tabler/core/dist/css/tabler.min.cs
   .split('/*# sourceMappingURL=')[0]
 /** Limit the embedded icon set to symbols used on the wall. */
 const names =
-  'dots-six-vertical lightbulb gauge pause play stop wrench arrow-left arrow-right arrow-counter-clockwise warning-octagon info gear-six'.split(
+  'dots-six-vertical lightbulb gauge pause play stop wrench arrow-left arrow-right arrow-counter-clockwise warning-octagon info gear-six eye'.split(
     ' ',
   )
 /** Reuse paths rather than duplicating SVG markup on every panel. */

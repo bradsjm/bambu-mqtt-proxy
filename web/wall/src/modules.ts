@@ -341,15 +341,3 @@ export function findings(t: Tile) {
     .sort((a, b) => a.rank - b.rank)
     .filter((a, i, all) => all.findIndex((b) => b.text === a.text) === i)
 }
-
-/** Age belongs with the score. No score implies neither success nor failure. */
-export function gadget(d: Tile['detection']) {
-  if (!d) return '—'
-  if (!d.enabled || d.suspended || d.camera_lost || !d.quality)
-    return d.suspended ? 'Suspended' : d.camera_lost ? 'No camera' : d.state
-  return (
-    d.quality +
-    '/10 · ' +
-    (d.age_seconds == null ? '—' : d.age_seconds > 120 ? '>2m' : Math.round(d.age_seconds) + 's')
-  )
-}

@@ -2,8 +2,8 @@
 // Go tests exercise the server, not these UI selectors or the local action reducer.
 import { expect, test } from 'bun:test'
 import { command, sample, steps } from './fixtures'
-import { clock, derivePanel, duration, observe } from './panel'
-import { gadget, spools, rgb } from './modules'
+import { clock, derivePanel, duration, gadget, observe } from './panel'
+import { spools, rgb } from './modules'
 
 const id = 'SIM-ATLAS'
 const atlas = (step: number) => sample(step).records[id].tile
@@ -82,7 +82,7 @@ test('observations never bridge unknown history or job replacement', () => {
       .map((s) => s.id),
   ).toEqual([1])
   expect(rgb({ loaded: true, color: '069e87ff' })).toBe('#069E87')
-  expect(gadget({ ...a.detection!, age_seconds: 121 })).toBe('9/10 · >2m')
+  expect(gadget({ ...a.detection!, age_seconds: 121 })).toBe('9/10 · >2 min')
 })
 
 test('one local command per printer, delayed responses, supersession and token rejection', () => {
@@ -147,7 +147,16 @@ test('monitoring history cannot block the next printer action', () => {
 test('finish times cross midnight without losing the day', () => {
   const start = new Date(2026, 5, 12, 23, 30).getTime()
   expect(clock(start + 90 * 60000, start)).toBe('+1d 01:00')
-  expect(duration(1530)).toBe('1d 1h')
+  expect(duration(1530 * 60)).toBe('1 day 1 hr')
+})
+
+test('slice and report durations use human units and preserve missing values', () => {
+  expect(duration()).toBe('—')
+  expect(duration(0)).toBe('0 sec')
+  expect(duration(59.7)).toBe('1 min')
+  expect(duration(701)).toBe('11 min 41 sec')
+  expect(duration(4320)).toBe('1 hr 12 min')
+  expect(duration(93600)).toBe('1 day 2 hr')
 })
 
 test('warnings retain reported state; muted active feeds use neutral color', () => {
