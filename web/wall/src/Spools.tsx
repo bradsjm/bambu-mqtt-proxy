@@ -137,6 +137,15 @@ export function Rings({
                     ) : (
                       <>
                         <circle class="rest" cx="20" cy="20" r="15" />
+                        {/* A thin end mark separates a pale filament from the empty part. */}
+                        <circle
+                          class="end"
+                          cx="20"
+                          cy="20"
+                          r="15"
+                          stroke-dasharray={`${(length * Math.min(100, d.left)) / 100 + 1} ${length}`}
+                          transform="rotate(-90 20 20)"
+                        />
                         <circle
                           cx="20"
                           cy="20"

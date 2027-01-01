@@ -59,7 +59,7 @@ for (const simulator of [true, false]) {
     const file = 'node_modules/' + name + '/LICENSE' + (name === 'tslib' ? '.txt' : '')
     notices += name + '\n' + (await Bun.file(file).text()) + '\n'
   }
-  /** The simulator cannot fetch. The pilot uses only the serving origin. */
+  /** The simulator cannot fetch. The live page uses only the serving origin. */
   const html = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ${simulator ? "'none'" : "'self'"}; img-src ${simulator ? 'data:' : "'self' blob: data:"}; font-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">

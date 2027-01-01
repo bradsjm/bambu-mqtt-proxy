@@ -1,7 +1,7 @@
 // Startup must distinguish a missing file from a read error and route to a
 // mounted page. A working status endpoint alone does not prove either.
 // Renderer tests cannot catch a wall registered while cameras are off or
-// configuration is invalid. Both modes must keep both wall routes absent.
+// configuration is invalid. Both modes must keep the wall route absent.
 package main
 
 import (

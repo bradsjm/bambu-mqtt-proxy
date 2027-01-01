@@ -247,12 +247,12 @@ export function Actions({ p, record, confirm, open, send }: PanelProps) {
     return (
       <div key="confirm" class="confirm" role="group" aria-label={'Stop print on ' + t.name}>
         <span>
-          <strong>Stop this print?</strong> You can’t resume it.
+          <strong>Stop this print?</strong> You can't resume it.
         </span>
         <button type="button" class="act danger" onClick={confirm.stop}>
           Stop print
         </button>
-        {/* Keep printing sits where Stop was, so a double tap cannot stop the print. */}
+        {/* Keep printing covers the column where Stop was, so a double tap cannot stop the print. */}
         <button type="button" class="act" ref={keep} onClick={confirm.close}>
           Keep printing
         </button>
@@ -422,7 +422,8 @@ function FullBody(props: PanelProps) {
                 Resume
               </button>
             ) : (
-              <strong>{headline(p)[0]}</strong>
+              /* The camera already names the state of a printer with no finish time. */
+              <strong>{p.left == null ? '' : headline(p)[0]}</strong>
             )}
             {toggle}
           </div>

@@ -44,7 +44,7 @@ function Simulator() {
   return (
     <>
       <div class="transport">
-        <strong>Atlas simulator</strong>
+        <strong>Camera wall simulator</strong>
         <select aria-label="Sample stage" value={step} onChange={(e) => seek(Number(e.currentTarget.value))}>
           {steps.map((label, i) => (
             <option key={label} value={i}>

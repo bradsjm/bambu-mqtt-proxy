@@ -45,9 +45,9 @@ function Filament({ p }: { p: Panel }) {
         <dl class="facts">
           <Fact name="Material">{spool.sub_brand || material(spool)}</Fact>
           <Fact name="Nozzle range">
-            {spool.nozzle_temp_min != null &&
-              spool.nozzle_temp_max != null &&
-              reading(spool.nozzle_temp_min, '') + ' to ' + reading(spool.nozzle_temp_max)}
+            {spool.nozzle_temp_min != null && spool.nozzle_temp_max != null
+              ? reading(spool.nozzle_temp_min, '') + ' to ' + reading(spool.nozzle_temp_max)
+              : undefined}
           </Fact>
         </dl>
       )}
@@ -65,14 +65,16 @@ function Gadget({ p, send, record }: PanelProps) {
   return (
     <section>
       <div class="assessment" data-band={result.band}>
-        <h3>Gadget AI</h3>
+        <h3>Gadget</h3>
         <strong>{result.score ? `${result.text}, ${result.score} of 10` : result.text}</strong>
         <Score result={result} />
         <span class="muted">
           {[
             d.age_seconds != null && 'Checked ' + duration(d.age_seconds) + ' ago',
             d.last_inspected_layer ? 'layer ' + d.last_inspected_layer : '',
-            d.next_check_seconds != null && 'next check in ' + duration(Math.max(0, d.next_check_seconds)),
+            p.tone !== 'offline' &&
+              d.next_check_seconds != null &&
+              'next check in ' + duration(Math.max(0, d.next_check_seconds)),
           ]
             .filter(Boolean)
             .join(', ')}
@@ -204,7 +206,9 @@ function Hardware({ p, history }: PanelProps) {
           <Fact name="Printer first layer check">{t.first_layer_inspection}</Fact>
           <Fact name="Printer spaghetti detection">{t.spaghetti_detection}</Fact>
           <Fact name="Last report">
-            {t.freshness && duration(t.freshness.last_report_age_seconds) + ' ago'}
+            {t.freshness?.last_report_age_seconds == null
+              ? undefined
+              : duration(t.freshness.last_report_age_seconds) + ' ago'}
           </Fact>
           <Fact name="Camera">
             {t.camera_reason ??
@@ -285,7 +289,7 @@ function Job({ p }: { p: Panel }) {
         </p>
       ))}
       <dl class="facts">
-        <Fact name="Elapsed">{preview?.current && elapsed(p)}</Fact>
+        <Fact name="Elapsed">{preview?.current ? elapsed(p) : undefined}</Fact>
         <Fact name="Slicer estimate">{duration(plate?.estimated_seconds)}</Fact>
         <Fact name="First layer estimate">{duration(plate?.first_layer_seconds)}</Fact>
         <Fact name="Layer height">{reading(meta?.process?.layer_height_mm, ' mm', 2)}</Fact>

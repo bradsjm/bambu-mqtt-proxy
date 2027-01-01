@@ -110,7 +110,7 @@ go test -race -p 1 ./...
 go vet ./...
 test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
 docker buildx build --platform linux/amd64,linux/arm64 -t bambu-mqtt-proxy .
-(cd web/wall && bun install --frozen-lockfile && bun run typecheck && bun test src && bun run build && bun run test:browser)
+(cd web/wall && bun install --frozen-lockfile && bun run typecheck && bun test src && bun run build && bun run playwright install && bun run test:browser)
 ```
 
 CI runs the formatting check, `go vet ./...`, `go test -race -p 1 ./...`, and the camera wall checks on pushes to `main` and pull requests.

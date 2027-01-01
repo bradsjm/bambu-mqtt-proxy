@@ -133,7 +133,9 @@ export function Trace({
     } else runs.push({ from: x, to: x, path: `M${x} ${y(n)}` })
   })
   // Match temperatures to their bars and keep power distinct from every state.
-  const color = power ? 'var(--power)' : heatColor((data.findLast((n) => n != null) ?? 0) / ranges[meter])
+  const heat = meter === 'Power' ? '' : heatColor((data.findLast((n) => n != null) ?? 0) / ranges[meter])
+  // Darken thin heat lines so that they stay visible on a light surface.
+  const color = heat ? `color-mix(in srgb, ${heat} 60%, light-dark(#15181a, ${heat}))` : 'var(--power)'
   return (
     <>
       <svg
@@ -153,7 +155,7 @@ export function Trace({
             />
           ))}
         {goal != null && <path class="goal" d={`M0 ${y(goal)}H${span}`} />}
-        <path class="line" d={runs.map((run) => run.path).join('')} stroke={color} />
+        <path class="line" d={runs.map((run) => run.path).join('')} style={{ stroke: color }} />
       </svg>
       {detail && (
         <span class="extremes">

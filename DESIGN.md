@@ -56,10 +56,10 @@ Do not show a number that needs interpretation without a scale beside it.
 ## Behavior
 
 - A sent command, a printer report and a finished recovery are different events. Controls stay disabled until a report confirms the command or 15 seconds pass. The result replaces the finish time until then.
-- Stop asks once, in place of the controls. **Keep printing** takes the focus and the position of the Stop button, so a double tap cannot stop a print. The question closes if the printer or its job changes.
+- Stop asks once, in place of the controls. **Keep printing** takes the focus and covers the column of the Stop button, so a double tap cannot stop a print. The question closes if the printer or its job changes.
 - Selecting a problem opens the full report with codes and reference links. It never sends a command by itself.
-- When status updates stop or a printer disconnects, the camera and readings fade and all controls are disabled.
-- An over-temperature stop stays at the top of every view and dialog, regardless of filters.
+- When status updates stop or a printer disconnects, the camera and scales fade and all controls are disabled. Text keeps its contrast.
+- An over-temperature stop removes the finish time. Its message stays at the top of every view and dialog, regardless of filters.
 - Printers keep their manual order. Drag the grip or use the arrow keys to move one. **Sort printers automatically** puts problems first, then the earliest finish, and waits while someone uses the wall.
 
 ## Layout and access

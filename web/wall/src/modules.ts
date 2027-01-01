@@ -99,7 +99,7 @@ export type Tile = {
   /** Native detection setting. */
   spaghetti_detection?: boolean
   /** Age is diagnostic, not connectivity. */
-  freshness?: { last_report_age_seconds: number }
+  freshness?: { last_report_age_seconds?: number }
   /** Camera capability, independent of MQTT. */
   camera_supported: boolean
   /** Explanation supplied when capture is unavailable. */

@@ -48,6 +48,30 @@ test('every state fits every view without clipped values or a sideways scroll', 
   }
 })
 
+test('the button that stops a print never covers the button that asked', async ({ page }) => {
+  test.setTimeout(90000)
+  const card = page.locator(atlas)
+  for (const width of [390, 768, 1024, 1280, 1920, 2560])
+    for (const view of ['wall', 'detail', 'full']) {
+      await page.setViewportSize({ width, height: 1000 })
+      if (view === 'detail') await card.locator('.camera').click()
+      if (view === 'full') {
+        await page.locator('.tool').first().click()
+        await card.locator('.toggle').click()
+      }
+      await expect(page.locator('.app')).toHaveAttribute('data-mode', view)
+      const asked = (await card.locator('.act.stop').boundingBox())!
+      await card.locator('.act.stop').click()
+      const stops = (await card.locator('.confirm .danger').boundingBox())!
+      // A second tap lands in the same column even if the question moves the row.
+      const shared = Math.min(asked.x + asked.width, stops.x + stops.width) - Math.max(asked.x, stops.x)
+      expect(shared, width + ' ' + view).toBeLessThanOrEqual(0)
+      await card.locator('.confirm button').last().click()
+      if (view === 'detail') await page.locator('.back').click()
+      if (view === 'full') await page.locator('.tool').first().click()
+    }
+})
+
 test('full screen fills the display, shows every printer and keeps the controls one step away', async ({
   page,
 }) => {

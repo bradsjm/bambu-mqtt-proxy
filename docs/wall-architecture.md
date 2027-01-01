@@ -52,7 +52,7 @@ The build also writes `web/wall/dist/simulator.html`. Open it in a browser to tr
 - **Reports are evidence:** a `200` response means that the proxy sent the command, not that the printer obeyed. `matchesEffect` accepts only a later report for the same printer and job. Writes are never retried.
 - **Stale data:** after a failed poll, the page keeps the last report, disables the controls and discards the trends.
 - **Untrusted text:** print names, archive text and module text render as text. Colors pass `rgb` before they reach a style.
-- **Modules:** a module's own state is at `tile[name]`, and its generic readings, alerts and panels are at `tile.modules[name]`. Unknown modules show their generic content under **Printer details**.
+- **Modules:** a module's own state is at `tile[name]`, and its generic readings, alerts and panels are at `tile.modules[name]`. Unknown modules show their generic content in the **Now** tab, below **Printer details**.
 
 ## Connections
 

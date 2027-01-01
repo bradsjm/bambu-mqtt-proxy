@@ -4,8 +4,8 @@
 // that starts capture and never returns. Normal control requests do not
 // cover cancellation before dispatch. A decoded camera address can still
 // lose its scope when constructing the FFmpeg input with escaped credentials.
-// Status alone cannot detect a pilot that shares a validator with the
-// legacy page, loads simulator data or serves a different compressed body.
+// Status alone cannot detect a wall page that loads simulator data, ignores
+// its validator or serves a different compressed body.
 package camera
 
 import (

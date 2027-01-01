@@ -18,7 +18,7 @@ type Preferences = {
   interval?: number
   wake?: boolean
 }
-/** Keep the legacy wall's preferences independent. */
+/** The pilot's key, kept so that its saved order and settings survive. */
 const storageKey = 'wall-next.v1'
 /** Filters combine by union. */
 const filters = ['Attention', 'Printing', 'Preparing', 'Paused', 'Idle', 'Finished', 'Offline']
@@ -436,7 +436,7 @@ export function App({
           </div>
         )}
         <div key="connection" class={fleet.error || cancelled ? 'connection' : 'sr-only'} role="status">
-          {cancelled && <div>The printer’s status changed. Stop was not sent.</div>}
+          {cancelled && <div>The printer's status changed. Stop was not sent.</div>}
           {fleet.error}
         </div>
       </div>

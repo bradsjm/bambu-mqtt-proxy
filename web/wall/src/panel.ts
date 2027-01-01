@@ -140,8 +140,11 @@ export function derivePanel(t: Tile, stale: boolean | undefined, now: number) {
   // A completed job can retain its measured progress.
   const ended = ['FINISH', 'FAILED'].includes(t.print_state ?? '')
   // Zero minutes in preparation is left over from the previous job.
+  // An over-temperature stop (rank 0) leaves no finish time to promise.
   const left =
-    !unavailable && (running || (preparing && t.remaining_minutes)) ? t.remaining_minutes : undefined
+    !unavailable && issues[0]?.rank !== 0 && (running || (preparing && t.remaining_minutes))
+      ? t.remaining_minutes
+      : undefined
   // Never expose commands from stale snapshots.
   const controls = unavailable
     ? []
@@ -207,7 +210,7 @@ export function headline(p: Panel): [string, string] {
   if (p.status === 'Offline') return ['No connection', 'Check power and Wi-Fi']
   if (eta != null) return [p.remaining + ' left', timeLabel('Done', eta, now) + ' ' + clock(eta)]
   if (p.state === 'Paused')
-    return t.remaining_minutes
+    return p.remaining
       ? [p.remaining + ' left', 'After you resume']
       : ['Paused', 'No time estimate']
   if (p.ended)
@@ -221,7 +224,7 @@ export function headline(p: Panel): [string, string] {
     return ['Preparing', plate ? 'Requires ' + words(plate) : 'No time estimate']
   }
   return p.state === 'Idle'
-    ? ['No print', reading(t.nozzle_diameter, ' mm', 2) + ' nozzle']
+    ? ['No print', t.nozzle_diameter == null ? '' : reading(t.nozzle_diameter, ' mm', 2) + ' nozzle']
     : ['Waiting for status', 'No print state reported']
 }
 
@@ -241,9 +244,10 @@ export function times(p: Panel): [string, string][] {
       [timeLabel('Done', eta, now), clock(eta)],
       ['Time left', p.remaining!],
     ]
-  if (p.tone === 'offline' && t.freshness)
+  // The age is absent until the printer sends its first report.
+  if (p.tone === 'offline' && t.freshness?.last_report_age_seconds != null)
     return [['Last report', duration(t.freshness.last_report_age_seconds) + ' ago']]
-  if (p.state === 'Paused' && t.remaining_minutes) return [['Time left', p.remaining!]]
+  if (p.state === 'Paused' && p.remaining) return [['Time left', p.remaining]]
   if (p.ended && t.ended_at)
     return [
       [timeLabel(p.state, t.ended_at, now), clock(t.ended_at)],

@@ -169,6 +169,15 @@ test('times name another day and never show an ended print as recent', () => {
   expect(times(p).map(([, value]) => value)).toEqual(['01:00', '1h 30m'])
   for (const text of [headline(p)[1], times(p)[0][0], summary([p])]) expect(text).toContain('tomorrow')
   expect(derivePanel({ ...t, remaining_minutes: 0 }, false, start).remaining).toBe('<1m')
+  // The last minute of a paused print is still an estimate.
+  const paused = derivePanel({ ...t, print_state: 'PAUSE', remaining_minutes: 0 }, false, start)
+  expect(times(paused).map(([, value]) => value)).toEqual(['<1m'])
+  // An over-temperature stop cannot keep promising a finish.
+  const hot = { ...t, modules: { safety: { alerts: [{ severity: 'error', text: 'Hot' }] } } } as typeof t
+  expect(derivePanel(hot, false, start).eta).toBeUndefined()
+  // A printer that never reported has no report age.
+  const silent = derivePanel({ ...t, connected: false, freshness: {} }, false, start)
+  for (const text of [...times(silent).flat(), ...headline(silent)]) expect(text).not.toContain('—')
 })
 
 test('the summary names printers that need attention, then the next finish', () => {
