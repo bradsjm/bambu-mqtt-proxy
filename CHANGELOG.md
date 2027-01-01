@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.0](https://github.com/bradsjm/bambu-mqtt-proxy/compare/v1.1.1...v1.2.0) (2027-01-01)
+
+
+### Features
+
+* add offline Preact printer wall and Focus simulator ([605d108](https://github.com/bradsjm/bambu-mqtt-proxy/commit/605d1080b82cd1b3a90464c5b35eb6c4fc911e1c))
+* connect the printer wall pilot to live cameras, status and controls ([6b2a7c0](https://github.com/bradsjm/bambu-mqtt-proxy/commit/6b2a7c0acfabd794b9c939770823eb833d62f88a))
+* redesign the pilot printer wall with AMS racks and live trends ([bf6e41e](https://github.com/bradsjm/bambu-mqtt-proxy/commit/bf6e41e5bfcddcb61d80ff53d7eca3e898565874))
+* replace the camera wall with the redesigned wall ([768d5f9](https://github.com/bradsjm/bambu-mqtt-proxy/commit/768d5f93623b874088ff07e078ad70ae4604c9d7))
+
+
+### Bug Fixes
+
+* align external spools and improve wall readings and duration labels ([303360c](https://github.com/bradsjm/bambu-mqtt-proxy/commit/303360c11724fdd8395ec127abed8105a4e90e19))
+* drop the time left after an over-temperature stop on a paused print ([8fb2f44](https://github.com/bradsjm/bambu-mqtt-proxy/commit/8fb2f441575e8a1f451be92403db2df779b17ba4))
+* keep Stop print out of reach of a double tap and polish the wall ([6d1cae1](https://github.com/bradsjm/bambu-mqtt-proxy/commit/6d1cae1cba7468113a4429871f27f69e5da5126e))
+
 ## [1.1.1](https://github.com/bradsjm/bambu-mqtt-proxy/compare/v1.1.0...v1.1.1) (2026-12-29)
 
 
