@@ -139,10 +139,11 @@ export function derivePanel(t: Tile, stale: boolean | undefined, now: number) {
   const preparing = state === 'Job check' || state === 'Preparing'
   // A completed job can retain its measured progress.
   const ended = ['FINISH', 'FAILED'].includes(t.print_state ?? '')
+  // An over-temperature stop (rank 0) leaves no time to promise, even on a paused print.
+  const tripped = issues[0]?.rank === 0
   // Zero minutes in preparation is left over from the previous job.
-  // An over-temperature stop (rank 0) leaves no finish time to promise.
   const left =
-    !unavailable && issues[0]?.rank !== 0 && (running || (preparing && t.remaining_minutes))
+    !unavailable && !tripped && (running || (preparing && t.remaining_minutes))
       ? t.remaining_minutes
       : undefined
   // Never expose commands from stale snapshots.
@@ -181,7 +182,7 @@ export function derivePanel(t: Tile, stale: boolean | undefined, now: number) {
     left,
     // Paused prints keep their estimate without a finish time.
     remaining:
-      t.remaining_minutes == null
+      tripped || t.remaining_minutes == null
         ? undefined
         : t.remaining_minutes < 1
           ? '<1m'

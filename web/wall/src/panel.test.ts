@@ -175,6 +175,9 @@ test('times name another day and never show an ended print as recent', () => {
   // An over-temperature stop cannot keep promising a finish.
   const hot = { ...t, modules: { safety: { alerts: [{ severity: 'error', text: 'Hot' }] } } } as typeof t
   expect(derivePanel(hot, false, start).eta).toBeUndefined()
+  // A pause before the stop must not offer the time that remains after a resume.
+  const held = derivePanel({ ...hot, print_state: 'PAUSE' }, false, start)
+  for (const text of [...times(held).flat(), ...headline(held)]) expect(text).not.toContain('1h 30m')
   // A printer that never reported has no report age.
   const silent = derivePanel({ ...t, connected: false, freshness: {} }, false, start)
   for (const text of [...times(silent).flat(), ...headline(silent)]) expect(text).not.toContain('—')
